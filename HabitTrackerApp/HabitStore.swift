@@ -12,6 +12,7 @@ enum PendingOperation: Codable, Identifiable {
     case archiveHabit(id: UUID, habitId: String, isArchived: Bool)
     case deleteHabit(id: UUID, habitId: String)
     case upsertLog(id: UUID, log: HabitLog)
+    case batchUpsertLogs(id: UUID, logs: [HabitLog])
     case updateSettings(id: UUID, settings: AppSettings)
 
     var id: UUID {
@@ -21,6 +22,7 @@ enum PendingOperation: Codable, Identifiable {
              .archiveHabit(let id, _, _),
              .deleteHabit(let id, _),
              .upsertLog(let id, _),
+             .batchUpsertLogs(let id, _),
              .updateSettings(let id, _):
             return id
         }
@@ -62,6 +64,21 @@ struct DailyVolumePoint: Identifiable {
     let value: Double
 }
 
+struct WrappedSummary {
+    let periodLabel: String
+    let totalCheckIns: Int
+    let longestStreak: Int
+    let topCategory: String
+    let totalQuitSavings: Double
+    let activeDays: Int
+}
+
+enum AppQuickAction: String {
+    case newHabit = "com.personal.bithabit.newhabit"
+    case insights = "com.personal.bithabit.insights"
+    case logToday = "com.personal.bithabit.logtoday"
+}
+
 @MainActor
 final class HabitStore: ObservableObject {
     static let shared = HabitStore()
@@ -76,6 +93,9 @@ final class HabitStore: ObservableObject {
     @Published var lastSyncedAt: Date?
     @Published var undoBanner: UndoCheckInBanner?
     @Published var isUnlocked: Bool = true
+    @Published var pendingQuickAction: AppQuickAction?
+    @Published var openDailyReviewRequested: Bool = false
+    @Published var deepLinkHabitId: String?
 
     private let cacheURL: URL
     private let queueURL: URL
@@ -208,6 +228,10 @@ final class HabitStore: ObservableObject {
             .reduce(0) { $0 + $1.value }
     }
 
+    func completedDaysCount(for habit: Habit) -> Int {
+        logs.filter { $0.habitId == habit.id && habit.evaluate(log: $0).isSuccess }.count
+    }
+
     func weekdayBreakdown(for habit: Habit) -> [WeekdayStat] {
         let labels = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
         let map = logsMap(for: habit.id)
@@ -317,6 +341,141 @@ final class HabitStore: ObservableObject {
         )
     }
 
+    func sortedActiveHabits(mode: HabitSortMode, dateString: String) -> [Habit] {
+        let base = activeHabits
+        let ordered: [Habit]
+        switch mode {
+        case .manual:
+            ordered = base
+        case .incompleteFirst:
+            ordered = base.sorted { a, b in
+                let aDone = a.evaluate(log: log(habitId: a.id, date: dateString)).isSuccess
+                let bDone = b.evaluate(log: log(habitId: b.id, date: dateString)).isSuccess
+                if aDone != bDone { return !aDone }
+                return a.sortOrder < b.sortOrder
+            }
+        case .highestStreak:
+            ordered = base.sorted { currentStreak(for: $0) > currentStreak(for: $1) }
+        case .category:
+            ordered = base.sorted {
+                if $0.category != $1.category { return $0.category < $1.category }
+                return $0.sortOrder < $1.sortOrder
+            }
+        }
+        // Always keep pinned habits at the top while preserving sort order within groups
+        return ordered.filter(\.isPinned) + ordered.filter { !$0.isPinned }
+    }
+
+    func togglePinned(_ habit: Habit) {
+        guard var target = habits.first(where: { $0.id == habit.id }) else { return }
+        target.isPinned.toggle()
+        saveHabit(target)
+    }
+
+    func pauseHabit(_ habit: Habit, days: Int) {
+        guard var target = habits.first(where: { $0.id == habit.id }) else { return }
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        guard let until = cal.date(byAdding: .day, value: max(0, days - 1), to: today) else { return }
+        target.pausedUntil = DateHelper.string(from: until)
+        saveHabit(target)
+    }
+
+    func unpauseHabit(_ habit: Habit) {
+        guard var target = habits.first(where: { $0.id == habit.id }) else { return }
+        target.pausedUntil = ""
+        saveHabit(target)
+    }
+
+    var isVacationActive: Bool {
+        guard !settings.vacationModeUntil.isEmpty else { return false }
+        return settings.vacationModeUntil >= DateHelper.todayString
+    }
+
+    func activateVacationMode(days: Int) {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        guard let endDate = cal.date(byAdding: .day, value: max(0, days - 1), to: today) else { return }
+
+        var copy = settings
+        copy.vacationModeUntil = DateHelper.string(from: endDate)
+        updateSettings(copy)
+
+        var batch: [HabitLog] = []
+        for offset in 0..<max(1, days) {
+            if let d = cal.date(byAdding: .day, value: offset, to: today) {
+                let dStr = DateHelper.string(from: d)
+                for h in activeHabits {
+                    let existing = log(habitId: h.id, date: dStr)
+                    let updated = HabitLog(
+                        habitId: h.id,
+                        date: dStr,
+                        value: 0,
+                        isRestDay: true,
+                        completedSteps: existing?.completedSteps ?? [],
+                        note: existing?.note ?? "Vacation / Pause"
+                    )
+                    if let idx = logs.firstIndex(where: { $0.habitId == h.id && $0.date == dStr }) {
+                        logs[idx] = updated
+                    } else {
+                        logs.append(updated)
+                    }
+                    batch.append(updated)
+                }
+            }
+        }
+        saveCache()
+        if !batch.isEmpty {
+            enqueueAndFlush(.batchUpsertLogs(id: UUID(), logs: batch))
+        }
+    }
+
+    func endVacationMode() {
+        var copy = settings
+        copy.vacationModeUntil = ""
+        updateSettings(copy)
+    }
+
+    func clearPendingQueue() {
+        pendingOps.removeAll()
+        saveQueue()
+        lastError = nil
+    }
+
+    func wrappedSummary(days: Int) -> WrappedSummary {
+        let dates = DateHelper.daysBack(days)
+        let dateSet = Set(dates.map { DateHelper.string(from: $0) })
+        let habitById = Dictionary(uniqueKeysWithValues: habits.map { ($0.id, $0) })
+
+        var checkIns = 0
+        var activeDaySet: Set<String> = []
+        var categoryCounts: [String: Int] = [:]
+
+        for l in logs where dateSet.contains(l.date) {
+            guard let h = habitById[l.habitId] else { continue }
+            if h.evaluate(log: l).isSuccess {
+                checkIns += 1
+                activeDaySet.insert(l.date)
+                categoryCounts[h.category, default: 0] += 1
+            }
+        }
+
+        let topCat = categoryCounts.max(by: { $0.value < $1.value })?.key ?? "None"
+        let bestStreak = habits.map { max(currentStreak(for: $0), longestStreak(for: $0)) }.max() ?? 0
+        let totalSavings = habits.compactMap {
+            StreakCalculator.quitStats(for: $0, logsByDate: logsMap(for: $0.id))?.saved
+        }.reduce(0, +)
+
+        return WrappedSummary(
+            periodLabel: days >= 365 ? "Yearly Wrapped" : "30-Day Wrapped",
+            totalCheckIns: checkIns,
+            longestStreak: bestStreak,
+            topCategory: topCat,
+            totalQuitSavings: totalSavings,
+            activeDays: activeDaySet.count
+        )
+    }
+
     func dailyBreakdown(for date: Date) -> [(habit: Habit, eval: Habit.Evaluation, log: HabitLog?)] {
         let key = DateHelper.string(from: date)
         return activeHabits.map { h in
@@ -336,8 +495,8 @@ final class HabitStore: ObservableObject {
         for h in snapshot.habits {
             enqueueAndFlush(.upsertHabit(id: UUID(), habit: h))
         }
-        for l in snapshot.logs {
-            enqueueAndFlush(.upsertLog(id: UUID(), log: l))
+        if !snapshot.logs.isEmpty {
+            enqueueAndFlush(.batchUpsertLogs(id: UUID(), logs: snapshot.logs))
         }
         Task { await rescheduleAllNotifications() }
     }
@@ -361,6 +520,7 @@ final class HabitStore: ObservableObject {
     func loadDemoHabits() {
         guard habits.isEmpty else { return }
         let presets = Array(HabitTemplate.presets.prefix(4))
+        var demoLogs: [HabitLog] = []
         for (idx, tpl) in presets.enumerated() {
             let habit = Habit(
                 name: tpl.name,
@@ -389,11 +549,14 @@ final class HabitStore: ObservableObject {
                         note: offset == 1 ? "Strong finish!" : ""
                     )
                     logs.append(log)
-                    enqueueAndFlush(.upsertLog(id: UUID(), log: log))
+                    demoLogs.append(log)
                 }
             }
         }
         saveCache()
+        if !demoLogs.isEmpty {
+            enqueueAndFlush(.batchUpsertLogs(id: UUID(), logs: demoLogs))
+        }
     }
 
     // MARK: - Persistence & Offline Queue
@@ -491,6 +654,8 @@ final class HabitStore: ObservableObject {
                     try await client.deleteHabit(habitId: habitId)
                 case .upsertLog(_, let log):
                     try await client.upsertLog(log)
+                case .batchUpsertLogs(_, let batch):
+                    try await client.batchUpsertLogs(batch)
                 case .updateSettings(_, let settings):
                     try await client.updateSettings(settings)
                 }
@@ -584,7 +749,30 @@ final class HabitStore: ObservableObject {
         }
 
         showUndoBanner(habit: habit, date: date, previousLog: existing)
-        upsertLog(habitId: habit.id, date: date, value: nextVal, isRestDay: false, note: existing?.note ?? "")
+        upsertLog(
+            habitId: habit.id,
+            date: date,
+            value: nextVal,
+            isRestDay: false,
+            completedSteps: existing?.completedSteps ?? [],
+            isStarred: existing?.isStarred ?? false,
+            note: existing?.note ?? ""
+        )
+    }
+
+    func incrementCountHabit(habit: Habit, delta: Double = 1, date: String = DateHelper.todayString) {
+        let existing = log(habitId: habit.id, date: date)
+        let nextVal = max(0, (existing?.value ?? 0) + delta)
+        showUndoBanner(habit: habit, date: date, previousLog: existing)
+        upsertLog(
+            habitId: habit.id,
+            date: date,
+            value: nextVal,
+            isRestDay: false,
+            completedSteps: existing?.completedSteps ?? [],
+            isStarred: existing?.isStarred ?? false,
+            note: existing?.note ?? ""
+        )
     }
 
     func toggleRestDay(habit: Habit, date: String = DateHelper.todayString) {
@@ -596,6 +784,8 @@ final class HabitStore: ObservableObject {
             date: date,
             value: nextRest ? 0 : (existing?.value ?? 0),
             isRestDay: nextRest,
+            completedSteps: existing?.completedSteps ?? [],
+            isStarred: existing?.isStarred ?? false,
             note: existing?.note ?? ""
         )
     }
@@ -603,11 +793,35 @@ final class HabitStore: ObservableObject {
     func resetDay(habit: Habit, date: String = DateHelper.todayString) {
         let existing = log(habitId: habit.id, date: date)
         showUndoBanner(habit: habit, date: date, previousLog: existing)
-        upsertLog(habitId: habit.id, date: date, value: 0, isRestDay: false, note: existing?.note ?? "")
+        upsertLog(
+            habitId: habit.id,
+            date: date,
+            value: 0,
+            isRestDay: false,
+            completedSteps: [],
+            isStarred: existing?.isStarred ?? false,
+            note: existing?.note ?? ""
+        )
     }
 
-    func upsertLog(habitId: String, date: String, value: Double, isRestDay: Bool = false, note: String) {
-        let updated = HabitLog(habitId: habitId, date: date, value: value, isRestDay: isRestDay, note: note)
+    func upsertLog(
+        habitId: String,
+        date: String,
+        value: Double,
+        isRestDay: Bool = false,
+        completedSteps: [String] = [],
+        isStarred: Bool = false,
+        note: String
+    ) {
+        let updated = HabitLog(
+            habitId: habitId,
+            date: date,
+            value: value,
+            isRestDay: isRestDay,
+            completedSteps: completedSteps,
+            isStarred: isStarred,
+            note: note
+        )
         if let idx = logs.firstIndex(where: { $0.habitId == habitId && $0.date == date }) {
             logs[idx] = updated
         } else {
@@ -615,6 +829,13 @@ final class HabitStore: ObservableObject {
         }
         saveCache()
         enqueueAndFlush(.upsertLog(id: UUID(), log: updated))
+
+        if date == DateHelper.todayString, let habit = habits.first(where: { $0.id == habitId }) {
+            Task {
+                await scheduleNotification(for: habit)
+                await scheduleDailyCheckinReminder()
+            }
+        }
     }
 
     private func showUndoBanner(habit: Habit, date: String, previousLog: HabitLog?) {
@@ -641,9 +862,17 @@ final class HabitStore: ObservableObject {
         withAnimation { undoBanner = nil }
 
         if let prev = banner.previousLog {
-            upsertLog(habitId: prev.habitId, date: prev.date, value: prev.value, isRestDay: prev.isRestDay, note: prev.note)
+            upsertLog(
+                habitId: prev.habitId,
+                date: prev.date,
+                value: prev.value,
+                isRestDay: prev.isRestDay,
+                completedSteps: prev.completedSteps,
+                isStarred: prev.isStarred,
+                note: prev.note
+            )
         } else {
-            upsertLog(habitId: banner.habitId, date: banner.date, value: 0, isRestDay: false, note: "")
+            upsertLog(habitId: banner.habitId, date: banner.date, value: 0, isRestDay: false, completedSteps: [], note: "")
         }
     }
 
@@ -763,13 +992,22 @@ final class HabitStore: ObservableObject {
 
         let (hour, minute) = DateHelper.timeComponents(from: habit.reminderTime)
         let center = UNUserNotificationCenter.current()
-        let days = habit.reminderDays.isEmpty ? [1, 2, 3, 4, 5, 6, 7] : habit.reminderDays
+        let allowedDays = Set(habit.reminderDays.isEmpty ? [1, 2, 3, 4, 5, 6, 7] : habit.reminderDays)
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let todayEval = habit.evaluate(log: log(habitId: habit.id, date: DateHelper.todayString))
 
-        for weekday in days {
-            var comps = DateComponents()
-            comps.weekday = weekday
+        for offset in 0..<7 {
+            guard let targetDay = cal.date(byAdding: .day, value: offset, to: today) else { continue }
+            let weekday = cal.component(.weekday, from: targetDay)
+            guard allowedDays.contains(weekday) else { continue }
+            if offset == 0 && (todayEval.isSuccess || todayEval.isRest) { continue }
+
+            var comps = cal.dateComponents([.year, .month, .day], from: targetDay)
             comps.hour = hour
             comps.minute = minute
+
+            if let fireDate = cal.date(from: comps), fireDate <= Date() { continue }
 
             let content = UNMutableNotificationContent()
             content.title = habit.name
@@ -778,38 +1016,64 @@ final class HabitStore: ObservableObject {
             content.categoryIdentifier = NotificationID.habitReminderCategory
             content.userInfo = ["habitId": habit.id, "habitName": habit.name]
 
-            let id = "habit_\(habit.id)_\(weekday)"
-            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+            let dateKey = DateHelper.string(from: targetDay)
+            let id = "habit_\(habit.id)_\(dateKey)"
+            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
             let req = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
             try? await center.add(req)
         }
     }
 
     func removeNotifications(for habitId: String) {
-        let ids = (1...7).map { "habit_\(habitId)_\($0)" }
+        var ids = (1...7).map { "habit_\(habitId)_\($0)" }
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        for offset in -2..<8 {
+            if let d = cal.date(byAdding: .day, value: offset, to: today) {
+                ids.append("habit_\(habitId)_\(DateHelper.string(from: d))")
+            }
+        }
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
     }
 
     func scheduleDailyCheckinReminder() async {
         let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: ["daily_checkin_global"])
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        var removeIds = ["daily_checkin_global"]
+        for offset in -2..<8 {
+            if let d = cal.date(byAdding: .day, value: offset, to: today) {
+                removeIds.append("daily_checkin_\(DateHelper.string(from: d))")
+            }
+        }
+        center.removePendingNotificationRequests(withIdentifiers: removeIds)
 
         guard settings.dailyCheckinEnabled else { return }
         let granted = await requestNotificationPermission()
         guard granted else { return }
 
         let (hour, minute) = DateHelper.timeComponents(from: settings.dailyCheckinTime)
-        var comps = DateComponents()
-        comps.hour = hour
-        comps.minute = minute
+        let todayProg = todayProgress
+        let allDoneToday = todayProg.total > 0 && todayProg.done >= todayProg.total
 
-        let content = UNMutableNotificationContent()
-        content.title = "Daily Habit Check-In"
-        content.body = "Review and log your habits for today."
-        content.sound = .default
+        for offset in 0..<7 {
+            if offset == 0 && allDoneToday { continue }
+            guard let targetDay = cal.date(byAdding: .day, value: offset, to: today) else { continue }
+            var comps = cal.dateComponents([.year, .month, .day], from: targetDay)
+            comps.hour = hour
+            comps.minute = minute
+            if let fireDate = cal.date(from: comps), fireDate <= Date() { continue }
 
-        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
-        let req = UNNotificationRequest(identifier: "daily_checkin_global", content: content, trigger: trigger)
-        try? await center.add(req)
+            let content = UNMutableNotificationContent()
+            content.title = "Daily Habit Check-In"
+            content.body = "Tap to start your guided evening review."
+            content.sound = .default
+            content.userInfo = ["openDailyReview": true]
+
+            let id = "daily_checkin_\(DateHelper.string(from: targetDay))"
+            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+            let req = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+            try? await center.add(req)
+        }
     }
 }

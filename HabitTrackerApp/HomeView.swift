@@ -5,6 +5,7 @@ struct HomeView: View {
 
     @AppStorage("bithabit_compact_mode") private var isCompactMode: Bool = false
     @AppStorage("bithabit_group_by_time") private var groupByTime: Bool = false
+    @AppStorage("bithabit_sort_mode") private var sortModeRaw: String = HabitSortMode.manual.rawValue
     @AppStorage("bithabit_onboarded") private var hasOnboarded: Bool = false
 
     @State private var selectedCategory: String = "All"
@@ -17,6 +18,7 @@ struct HomeView: View {
     @State private var showingSettings: Bool = false
     @State private var showingArchived: Bool = false
     @State private var showingOnboarding: Bool = false
+    @State private var showingDailyReview: Bool = false
     @State private var isReordering: Bool = false
     @State private var quickLogTarget: QuickLogTarget?
 
@@ -50,8 +52,12 @@ struct HomeView: View {
         store.settings.theme.isOLED ? Color(red: 0.07, green: 0.07, blue: 0.09) : Color(.secondarySystemGroupedBackground)
     }
 
+    private var sortMode: HabitSortMode {
+        HabitSortMode(rawValue: sortModeRaw) ?? .manual
+    }
+
     private var filteredHabits: [Habit] {
-        var list = store.activeHabits
+        var list = store.sortedActiveHabits(mode: sortMode, dateString: selectedDateString)
         if selectedCategory != "All" {
             list = list.filter { $0.category == selectedCategory }
         }
@@ -87,6 +93,21 @@ struct HomeView: View {
                 VStack(spacing: 0) {
                     if !store.apiConfig.isValid {
                         setupBanner
+                    }
+
+                    if store.isVacationActive {
+                        HStack(spacing: 8) {
+                            Image(systemName: "sun.horizon.fill")
+                                .foregroundStyle(.cyan)
+                            Text("Vacation Mode active through \(DateHelper.displayString(from: store.settings.vacationModeUntil))")
+                                .font(.caption.weight(.medium))
+                            Spacer()
+                            Button("End") { store.endVacationMode() }
+                                .font(.caption.weight(.bold))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(Color.cyan.opacity(0.14))
                     }
 
                     if !store.pendingOps.isEmpty {
@@ -154,6 +175,22 @@ struct HomeView: View {
                             Label(groupByTime ? "Flat List" : "Group by Time of Day", systemImage: "clock")
                         }
 
+                        Menu {
+                            ForEach(HabitSortMode.allCases) { mode in
+                                Button {
+                                    withAnimation { sortModeRaw = mode.rawValue }
+                                } label: {
+                                    if sortMode == mode {
+                                        Label(mode.label, systemImage: "checkmark")
+                                    } else {
+                                        Text(mode.label)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label("Sort: \(sortMode.label)", systemImage: "arrow.up.arrow.down.circle")
+                        }
+
                         Button {
                             showingArchived = true
                         } label: {
@@ -167,6 +204,12 @@ struct HomeView: View {
                         }
 
                         Divider()
+
+                        Button {
+                            showingDailyReview = true
+                        } label: {
+                            Label("Daily Review Flow", systemImage: "rectangle.stack")
+                        }
 
                         Button {
                             showingOnboarding = true
@@ -216,9 +259,32 @@ struct HomeView: View {
                     hasOnboarded = true
                     showingOnboarding = true
                 }
+                if store.pendingQuickAction == .newHabit {
+                    showingEditor = true
+                    store.pendingQuickAction = nil
+                }
+                if store.openDailyReviewRequested {
+                    showingDailyReview = true
+                    store.openDailyReviewRequested = false
+                }
+            }
+            .onChange(of: store.pendingQuickAction) { _, action in
+                if action == .newHabit {
+                    showingEditor = true
+                    store.pendingQuickAction = nil
+                }
+            }
+            .onChange(of: store.openDailyReviewRequested) { _, requested in
+                if requested {
+                    showingDailyReview = true
+                    store.openDailyReviewRequested = false
+                }
             }
             .sheet(isPresented: $showingOnboarding) {
                 OnboardingView()
+            }
+            .sheet(isPresented: $showingDailyReview) {
+                DailyReviewView()
             }
             .sheet(isPresented: $showingEditor) {
                 HabitEditorView()
@@ -324,6 +390,14 @@ struct HomeView: View {
                     .font(.caption.weight(.semibold))
                 } else {
                     Spacer()
+                    Button("Daily Review") {
+                        showingDailyReview = true
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    Text("•")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     Button("Log Yesterday") {
                         withAnimation { selectedDayOffset = -1 }
                     }
@@ -510,6 +584,10 @@ struct HomeView: View {
                     } else {
                         store.quickCheckIn(habit: habit, date: selectedDateString)
                     }
+                },
+                onInlineIncrement: {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    store.incrementCountHabit(habit: habit, delta: 1, date: selectedDateString)
                 }
             )
         }
@@ -546,6 +624,27 @@ struct HomeView: View {
             }
 
             Divider()
+
+            Button {
+                store.togglePinned(habit)
+            } label: {
+                Label(habit.isPinned ? "Unpin from Top" : "Pin to Top", systemImage: habit.isPinned ? "pin.slash" : "pin")
+            }
+
+            if habit.isPaused(on: selectedDate) {
+                Button {
+                    store.unpauseHabit(habit)
+                } label: {
+                    Label("Resume Habit", systemImage: "play.circle")
+                }
+            } else {
+                Menu {
+                    Button("Pause 3 Days") { store.pauseHabit(habit, days: 3) }
+                    Button("Pause 7 Days") { store.pauseHabit(habit, days: 7) }
+                } label: {
+                    Label("Pause Habit", systemImage: "pause.circle")
+                }
+            }
 
             Button {
                 editingHabit = habit
@@ -657,6 +756,7 @@ struct HabitCardView: View {
     var tileShape: TileShape = .rounded
     var cardBackground: Color = Color(.secondarySystemGroupedBackground)
     let onQuickCheckIn: () -> Void
+    var onInlineIncrement: (() -> Void)? = nil
 
     private var targetLog: HabitLog? {
         logsByDate[targetDateString]
@@ -667,7 +767,14 @@ struct HabitCardView: View {
     }
 
     private var progressLabel: String {
+        if habit.isPaused(on: DateHelper.date(from: targetDateString) ?? Date()) {
+            return "Paused until \(DateHelper.displayString(from: habit.pausedUntil))"
+        }
         if targetEval.isRest { return "Rest day" }
+        if !habit.checklistItems.isEmpty {
+            let doneCount = targetLog?.completedSteps.count ?? 0
+            return "\(doneCount)/\(habit.checklistItems.count) steps"
+        }
         let val = targetLog?.value ?? 0
         if habit.mode == .quit && habit.trackingType == .yesNo {
             if targetEval.isSuccess { return "Clean" }
@@ -696,6 +803,11 @@ struct HabitCardView: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
+                        if habit.isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.caption2)
+                                .foregroundStyle(habit.color)
+                        }
                         Text(habit.name)
                             .font(.headline)
                             .lineLimit(1)
@@ -735,16 +847,30 @@ struct HabitCardView: View {
 
                 Spacer()
 
-                Button(action: onQuickCheckIn) {
-                    Image(systemName: buttonIconName)
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(buttonForeground)
-                        .frame(width: 40, height: 40)
-                        .background(buttonBackground)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .symbolEffect(.bounce, value: targetLog?.value ?? 0)
+                HStack(spacing: 6) {
+                    if habit.trackingType == .count, let onInlineIncrement {
+                        Button(action: onInlineIncrement) {
+                            Text("+1")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(habit.color)
+                                .frame(width: 34, height: 40)
+                                .background(habit.color.opacity(0.12))
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button(action: onQuickCheckIn) {
+                        Image(systemName: buttonIconName)
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(buttonForeground)
+                            .frame(width: 40, height: 40)
+                            .background(buttonBackground)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .symbolEffect(.bounce, value: targetLog?.value ?? 0)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
 
             if !isCompact {

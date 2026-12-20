@@ -191,7 +191,14 @@ struct FocusTimerView: View {
             nextVal = max(1, (existing?.value ?? 0) + 1)
         }
 
-        store.upsertLog(habitId: habit.id, date: today, value: nextVal, isRestDay: false, note: existing?.note ?? "")
+        store.upsertLog(
+            habitId: habit.id,
+            date: today,
+            value: nextVal,
+            isRestDay: false,
+            completedSteps: existing?.completedSteps ?? [],
+            note: existing?.note ?? ""
+        )
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
         savedBanner = true
     }

@@ -69,9 +69,25 @@ struct HabitDetailView: View {
                             }
                         )
                     }
-                    Text("Tap any tile to log progress, set a rest day, or add a note.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 10) {
+                        Text("Tap any tile to log, set rest, or add a note.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        HStack(spacing: 3) {
+                            Text("Less").font(.caption2).foregroundStyle(.secondary)
+                            ForEach([0.15, 0.4, 0.7, 1.0], id: \.self) { op in
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(currentHabit.color.opacity(op))
+                                    .frame(width: 9, height: 9)
+                            }
+                            Text("More").font(.caption2).foregroundStyle(.secondary)
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(Color.cyan.opacity(0.55))
+                                .frame(width: 9, height: 9)
+                            Text("Rest").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 .padding(14)
                 .background(cardBackground)
@@ -467,11 +483,30 @@ struct MonthlyCalendarCard: View {
         return days
     }
 
+    private var monthSummaryText: String {
+        let todayEnd = cal.startOfDay(for: Date()).addingTimeInterval(86399)
+        var eligible = 0
+        var done = 0
+        for case let d? in monthDays where d <= todayEnd {
+            let eval = habit.evaluate(log: logsByDate[DateHelper.string(from: d)])
+            if eval.isRest || !habit.isScheduled(on: d) { continue }
+            eligible += 1
+            if eval.isSuccess { done += 1 }
+        }
+        let pct = eligible > 0 ? Int(((Double(done) / Double(eligible)) * 100.0).rounded()) : 0
+        return "\(done)/\(eligible) days • \(pct)%"
+    }
+
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                Text(monthTitle)
-                    .font(.headline)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(monthTitle)
+                        .font(.headline)
+                    Text(monthSummaryText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button {
                     displayedMonth = cal.date(byAdding: .month, value: -1, to: displayedMonth) ?? displayedMonth
@@ -624,6 +659,7 @@ struct DayLogEditorSheet: View {
 
     @State private var value: Double = 0
     @State private var isRestDay: Bool = false
+    @State private var completedSteps: Set<String> = []
     @State private var note: String = ""
 
     private let noteChips = ["High Energy", "Tired", "Busy Day", "PR!", "Grateful"]
@@ -638,6 +674,28 @@ struct DayLogEditorSheet: View {
                 }
 
                 if !isRestDay {
+                    if !habit.checklistItems.isEmpty {
+                        Section("Routine Steps") {
+                            ForEach(habit.checklistItems, id: \.self) { step in
+                                let checked = completedSteps.contains(step)
+                                Button {
+                                    if checked { completedSteps.remove(step) }
+                                    else { completedSteps.insert(step) }
+                                    value = (Double(completedSteps.count) / Double(max(1, habit.checklistItems.count))) * habit.effectiveTarget
+                                } label: {
+                                    HStack {
+                                        Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(checked ? habit.color : .secondary)
+                                        Text(step)
+                                            .foregroundStyle(.primary)
+                                            .strikethrough(checked)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
                     Section("Progress") {
                         if habit.mode == .quit && habit.trackingType == .yesNo {
                             Picker("Status", selection: $value) {
@@ -701,6 +759,7 @@ struct DayLogEditorSheet: View {
                             date: dateString,
                             value: isRestDay ? 0 : value,
                             isRestDay: isRestDay,
+                            completedSteps: isRestDay ? [] : Array(completedSteps),
                             note: note
                         )
                         dismiss()
@@ -712,6 +771,7 @@ struct DayLogEditorSheet: View {
                 if let existing = store.log(habitId: habit.id, date: dateString) {
                     value = existing.value
                     isRestDay = existing.isRestDay
+                    completedSteps = Set(existing.completedSteps)
                     note = existing.note
                 }
             }

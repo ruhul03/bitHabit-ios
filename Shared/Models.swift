@@ -101,6 +101,24 @@ enum AppTheme: String, Codable, CaseIterable, Identifiable {
     var isOLED: Bool { self == .oled }
 }
 
+enum HabitSortMode: String, CaseIterable, Identifiable {
+    case manual
+    case incompleteFirst
+    case highestStreak
+    case category
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .manual: return "Manual Order"
+        case .incompleteFirst: return "Incomplete First"
+        case .highestStreak: return "Highest Streak"
+        case .category: return "Category"
+        }
+    }
+}
+
 enum TileShape: String, Codable, CaseIterable, Identifiable {
     case rounded
     case circle
@@ -128,6 +146,9 @@ struct Habit: Identifiable, Codable, Hashable {
     var category: String
     var sortOrder: Int
     var isArchived: Bool
+    var isPinned: Bool
+    var pausedUntil: String // "yyyy-MM-dd" optional
+    var goalDays: Int // 0 = ongoing, >0 = challenge target days
     var reminderEnabled: Bool
     var reminderTime: String // "HH:mm"
     var reminderDays: [Int]  // 1 = Sun ... 7 = Sat
@@ -138,6 +159,7 @@ struct Habit: Identifiable, Codable, Hashable {
     var quitStartDate: String // "yyyy-MM-dd" optional
     var timeOfDay: TimeOfDay
     var stackingCue: String
+    var checklistItems: [String]
     var createdAt: String
 
     init(
@@ -153,6 +175,9 @@ struct Habit: Identifiable, Codable, Hashable {
         category: String = "Health",
         sortOrder: Int = 0,
         isArchived: Bool = false,
+        isPinned: Bool = false,
+        pausedUntil: String = "",
+        goalDays: Int = 0,
         reminderEnabled: Bool = false,
         reminderTime: String = "09:00",
         reminderDays: [Int] = [1, 2, 3, 4, 5, 6, 7],
@@ -163,6 +188,7 @@ struct Habit: Identifiable, Codable, Hashable {
         quitStartDate: String = "",
         timeOfDay: TimeOfDay = .anytime,
         stackingCue: String = "",
+        checklistItems: [String] = [],
         createdAt: String = ISO8601DateFormatter().string(from: Date())
     ) {
         self.id = id
@@ -177,6 +203,9 @@ struct Habit: Identifiable, Codable, Hashable {
         self.category = category
         self.sortOrder = sortOrder
         self.isArchived = isArchived
+        self.isPinned = isPinned
+        self.pausedUntil = pausedUntil
+        self.goalDays = max(0, goalDays)
         self.reminderEnabled = reminderEnabled
         self.reminderTime = reminderTime
         self.reminderDays = reminderDays
@@ -187,6 +216,7 @@ struct Habit: Identifiable, Codable, Hashable {
         self.quitStartDate = quitStartDate
         self.timeOfDay = timeOfDay
         self.stackingCue = stackingCue
+        self.checklistItems = checklistItems
         self.createdAt = createdAt
     }
 
@@ -204,6 +234,9 @@ struct Habit: Identifiable, Codable, Hashable {
         category = try c.decodeIfPresent(String.self, forKey: .category) ?? "Health"
         sortOrder = try c.decodeIfPresent(Int.self, forKey: .sortOrder) ?? 0
         isArchived = try c.decodeIfPresent(Bool.self, forKey: .isArchived) ?? false
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        pausedUntil = try c.decodeIfPresent(String.self, forKey: .pausedUntil) ?? ""
+        goalDays = max(0, try c.decodeIfPresent(Int.self, forKey: .goalDays) ?? 0)
         reminderEnabled = try c.decodeIfPresent(Bool.self, forKey: .reminderEnabled) ?? false
         reminderTime = try c.decodeIfPresent(String.self, forKey: .reminderTime) ?? "09:00"
         reminderDays = try c.decodeIfPresent([Int].self, forKey: .reminderDays) ?? [1, 2, 3, 4, 5, 6, 7]
@@ -215,6 +248,7 @@ struct Habit: Identifiable, Codable, Hashable {
         quitStartDate = try c.decodeIfPresent(String.self, forKey: .quitStartDate) ?? ""
         timeOfDay = try c.decodeIfPresent(TimeOfDay.self, forKey: .timeOfDay) ?? .anytime
         stackingCue = try c.decodeIfPresent(String.self, forKey: .stackingCue) ?? ""
+        checklistItems = try c.decodeIfPresent([String].self, forKey: .checklistItems) ?? []
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ISO8601DateFormatter().string(from: Date())
     }
 
@@ -226,7 +260,13 @@ struct Habit: Identifiable, Codable, Hashable {
         max(1, dailyTarget)
     }
 
+    func isPaused(on date: Date = Date()) -> Bool {
+        guard !pausedUntil.isEmpty else { return false }
+        return DateHelper.string(from: date) <= pausedUntil
+    }
+
     func isScheduled(on date: Date) -> Bool {
+        if isPaused(on: date) { return false }
         if frequencyType == .weekly { return true }
         let weekday = Calendar.current.component(.weekday, from: date)
         return scheduledDays.isEmpty || scheduledDays.contains(weekday)
@@ -277,6 +317,8 @@ struct HabitLog: Identifiable, Codable, Hashable {
     var date: String // "yyyy-MM-dd"
     var value: Double
     var isRestDay: Bool
+    var completedSteps: [String]
+    var isStarred: Bool
     var note: String
     var updatedAt: String
 
@@ -285,6 +327,8 @@ struct HabitLog: Identifiable, Codable, Hashable {
         date: String,
         value: Double,
         isRestDay: Bool = false,
+        completedSteps: [String] = [],
+        isStarred: Bool = false,
         note: String = "",
         updatedAt: String = ISO8601DateFormatter().string(from: Date())
     ) {
@@ -293,6 +337,8 @@ struct HabitLog: Identifiable, Codable, Hashable {
         self.date = date
         self.value = value
         self.isRestDay = isRestDay
+        self.completedSteps = completedSteps
+        self.isStarred = isStarred
         self.note = note
         self.updatedAt = updatedAt
     }
@@ -304,6 +350,8 @@ struct HabitLog: Identifiable, Codable, Hashable {
         date = try c.decode(String.self, forKey: .date)
         value = try c.decodeIfPresent(Double.self, forKey: .value) ?? 0
         isRestDay = try c.decodeIfPresent(Bool.self, forKey: .isRestDay) ?? false
+        completedSteps = try c.decodeIfPresent([String].self, forKey: .completedSteps) ?? []
+        isStarred = try c.decodeIfPresent(Bool.self, forKey: .isStarred) ?? false
         note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ISO8601DateFormatter().string(from: Date())
     }
@@ -317,6 +365,8 @@ struct AppSettings: Codable, Equatable {
     var dailyCheckinEnabled: Bool = false
     var dailyCheckinTime: String = "21:00"
     var privacyLockEnabled: Bool = false
+    var sheetURL: String = ""
+    var vacationModeUntil: String = ""
     var categories: [String] = ["Health", "Fitness", "Study", "Mindfulness", "Productivity", "Quit"]
 
     init(
@@ -327,6 +377,8 @@ struct AppSettings: Codable, Equatable {
         dailyCheckinEnabled: Bool = false,
         dailyCheckinTime: String = "21:00",
         privacyLockEnabled: Bool = false,
+        sheetURL: String = "",
+        vacationModeUntil: String = "",
         categories: [String] = ["Health", "Fitness", "Study", "Mindfulness", "Productivity", "Quit"]
     ) {
         self.theme = theme
@@ -336,6 +388,8 @@ struct AppSettings: Codable, Equatable {
         self.dailyCheckinEnabled = dailyCheckinEnabled
         self.dailyCheckinTime = dailyCheckinTime
         self.privacyLockEnabled = privacyLockEnabled
+        self.sheetURL = sheetURL
+        self.vacationModeUntil = vacationModeUntil
         self.categories = categories
     }
 
@@ -348,6 +402,8 @@ struct AppSettings: Codable, Equatable {
         dailyCheckinEnabled = try c.decodeIfPresent(Bool.self, forKey: .dailyCheckinEnabled) ?? false
         dailyCheckinTime = try c.decodeIfPresent(String.self, forKey: .dailyCheckinTime) ?? "21:00"
         privacyLockEnabled = try c.decodeIfPresent(Bool.self, forKey: .privacyLockEnabled) ?? false
+        sheetURL = try c.decodeIfPresent(String.self, forKey: .sheetURL) ?? ""
+        vacationModeUntil = try c.decodeIfPresent(String.self, forKey: .vacationModeUntil) ?? ""
         categories = try c.decodeIfPresent([String].self, forKey: .categories) ?? ["Health", "Fitness", "Study", "Mindfulness", "Productivity", "Quit"]
     }
 }

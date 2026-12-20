@@ -5,20 +5,23 @@ struct HabitTrackerApp: App {
     @UIApplicationDelegateAdaptor(BitHabitAppDelegate.self) private var appDelegate
     @StateObject private var store = HabitStore.shared
     @Environment(\.scenePhase) private var scenePhase
+    @State private var selectedTab: Int = 0
 
     var body: some Scene {
         WindowGroup {
             ZStack {
-                TabView {
+                TabView(selection: $selectedTab) {
                     HomeView()
                         .tabItem {
                             Label("Habits", systemImage: "square.grid.3x3.fill")
                         }
+                        .tag(0)
 
                     StatsView()
                         .tabItem {
                             Label("Insights", systemImage: "chart.bar.xaxis")
                         }
+                        .tag(1)
                 }
                 .environmentObject(store)
 
@@ -36,6 +39,28 @@ struct HabitTrackerApp: App {
                     await store.authenticate()
                 }
                 await store.syncFromCloud()
+            }
+            .onOpenURL { url in
+                guard url.scheme == "bithabit" else { return }
+                if url.host == "habit", let habitId = url.pathComponents.dropFirst().first {
+                    selectedTab = 0
+                    store.deepLinkHabitId = habitId
+                } else if url.host == "insights" {
+                    selectedTab = 1
+                }
+            }
+            .onChange(of: store.pendingQuickAction) { _, action in
+                guard let action else { return }
+                switch action {
+                case .insights:
+                    selectedTab = 1
+                    store.pendingQuickAction = nil
+                case .logToday:
+                    selectedTab = 0
+                    store.pendingQuickAction = nil
+                case .newHabit:
+                    selectedTab = 0
+                }
             }
             .onChange(of: scenePhase) { _, newPhase in
                 switch newPhase {

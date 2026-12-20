@@ -24,6 +24,7 @@ struct StatsView: View {
     @State private var searchText: String = ""
     @State private var journalEditTarget: JournalEditTarget?
     @State private var selectedMasterDay: SelectedMasterDay?
+    @State private var showingWrapped: Bool = false
 
     private var pageBackground: Color {
         store.settings.theme.isOLED ? .black : Color(.systemGroupedBackground)
@@ -116,6 +117,37 @@ struct StatsView: View {
                         summaryBox(title: "Check-Ins", value: "\(totalSuccesses)", color: .blue)
                     }
 
+                    Button {
+                        showingWrapped = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "sparkles.rectangle.stack.fill")
+                                .font(.title2)
+                                .foregroundStyle(.white)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("BitHabit Wrapped")
+                                    .font(.headline)
+                                    .foregroundStyle(.white)
+                                Text("View your 30-day & yearly highlight cards")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.85))
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
+                        .padding(14)
+                        .background(
+                            LinearGradient(
+                                colors: [Color(hex: store.settings.accentColorHex), Color.indigo],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
                     weeklyDeltaCard
                     masterGridCard
 
@@ -156,6 +188,9 @@ struct StatsView: View {
             }
             .sheet(item: $selectedMasterDay) { dayItem in
                 MasterDayBreakdownSheet(date: dayItem.date)
+            }
+            .sheet(isPresented: $showingWrapped) {
+                WrappedSummarySheet()
             }
         }
     }
@@ -236,9 +271,21 @@ struct StatsView: View {
                     }
                 }
             }
-            Text("Tap any square to inspect all habits from that day.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            HStack {
+                Text("Tap any square to inspect that day.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 3) {
+                    Text("Less").font(.caption2).foregroundStyle(.secondary)
+                    ForEach([0.2, 0.45, 0.72, 1.0], id: \.self) { op in
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Color.green.opacity(op))
+                            .frame(width: 9, height: 9)
+                    }
+                    Text("More").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
         }
         .padding(14)
         .background(cardBackground)
@@ -417,5 +464,74 @@ private struct MasterDayBreakdownSheet: View {
         } else {
             Image(systemName: "circle").foregroundStyle(.secondary)
         }
+    }
+}
+
+private struct WrappedSummarySheet: View {
+    @EnvironmentObject private var store: HabitStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let monthly = store.wrappedSummary(days: 30)
+        let yearly = store.wrappedSummary(days: 365)
+
+        NavigationStack {
+            TabView {
+                wrappedCard(summary: monthly, subtitle: "Last 30 Days", colors: [.green, .teal])
+                wrappedCard(summary: yearly, subtitle: "Last 365 Days", colors: [.indigo, .purple])
+            }
+            .tabViewStyle(.page(indexDisplayMode: .always))
+            .navigationTitle("BitHabit Wrapped")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func wrappedCard(summary: WrappedSummary, subtitle: String, colors: [Color]) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(subtitle.uppercased())
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.8))
+                Text(summary.periodLabel)
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(.white)
+            }
+
+            VStack(spacing: 14) {
+                wrappedStatRow(label: "Completed Check-Ins", value: "\(summary.totalCheckIns)")
+                wrappedStatRow(label: "Active Days", value: "\(summary.activeDays)")
+                wrappedStatRow(label: "Best Unbroken Streak", value: "\(summary.longestStreak) days")
+                wrappedStatRow(label: "Top Category", value: summary.topCategory)
+                if summary.totalQuitSavings > 0 {
+                    wrappedStatRow(label: "Quit Savings", value: String(format: "$%.2f", summary.totalQuitSavings))
+                }
+            }
+            Spacer()
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(20)
+    }
+
+    private func wrappedStatRow(label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.85))
+            Spacer()
+            Text(value)
+                .font(.title3.weight(.bold))
+                .foregroundStyle(.white)
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.14))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

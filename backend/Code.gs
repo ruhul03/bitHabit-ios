@@ -27,6 +27,9 @@ const HABIT_HEADERS = [
   "category",
   "sort_order",
   "is_archived",
+  "is_pinned",
+  "paused_until",
+  "goal_days",
   "reminder_enabled",
   "reminder_time",
   "reminder_days",
@@ -37,6 +40,7 @@ const HABIT_HEADERS = [
   "quit_start_date",
   "time_of_day",
   "stacking_cue",
+  "checklist_items",
   "created_at"
 ];
 
@@ -46,6 +50,8 @@ const LOG_HEADERS = [
   "date",
   "value",
   "is_rest_day",
+  "completed_steps",
+  "is_starred",
   "note",
   "updated_at"
 ];
@@ -70,6 +76,8 @@ function setupDatabase() {
       ["daily_checkin_enabled", "false"],
       ["daily_checkin_time", "21:00"],
       ["privacy_lock_enabled", "false"],
+      ["sheet_url", ""],
+      ["vacation_mode_until", ""],
       ["categories_json", JSON.stringify(["Health", "Fitness", "Study", "Mindfulness", "Productivity", "Quit"])]
     ];
     settingsSheet.getRange(2, 1, defaults.length, 2).setValues(defaults);
@@ -130,6 +138,9 @@ function doPost(e) {
       case "upsertLog":
         result = upsertLog_(body.log);
         break;
+      case "batchUpsertLogs":
+        result = batchUpsertLogs_(body.logs || []);
+        break;
       case "incrementLog":
         result = incrementLog_(body.habitId, body.date, Number(body.delta || 1));
         break;
@@ -170,6 +181,9 @@ function getBootstrapData_() {
       category: String(r.category || "Health"),
       sortOrder: Number(r.sort_order || 0),
       isArchived: toBool_(r.is_archived),
+      isPinned: toBool_(r.is_pinned),
+      pausedUntil: String(r.paused_until || ""),
+      goalDays: Number(r.goal_days || 0),
       reminderEnabled: toBool_(r.reminder_enabled),
       reminderTime: String(r.reminder_time || "09:00"),
       reminderDays: parseJsonSafe_(r.reminder_days, [1, 2, 3, 4, 5, 6, 7]),
@@ -180,6 +194,7 @@ function getBootstrapData_() {
       quitStartDate: String(r.quit_start_date || ""),
       timeOfDay: String(r.time_of_day || "anytime"),
       stackingCue: String(r.stacking_cue || ""),
+      checklistItems: parseJsonSafe_(r.checklist_items, []),
       createdAt: String(r.created_at || new Date().toISOString())
     };
   });
@@ -191,6 +206,8 @@ function getBootstrapData_() {
       date: normalizeDateString_(r.date),
       value: Number(r.value || 0),
       isRestDay: toBool_(r.is_rest_day),
+      completedSteps: parseJsonSafe_(r.completed_steps, []),
+      isStarred: toBool_(r.is_starred),
       note: String(r.note || ""),
       updatedAt: String(r.updated_at || new Date().toISOString())
     };
@@ -209,6 +226,8 @@ function getBootstrapData_() {
     dailyCheckinEnabled: toBool_(settingsMap.daily_checkin_enabled),
     dailyCheckinTime: String(settingsMap.daily_checkin_time || "21:00"),
     privacyLockEnabled: toBool_(settingsMap.privacy_lock_enabled),
+    sheetURL: String(settingsMap.sheet_url || ""),
+    vacationModeUntil: String(settingsMap.vacation_mode_until || ""),
     categories: parseJsonSafe_(
       settingsMap.categories_json,
       ["Health", "Fitness", "Study", "Mindfulness", "Productivity", "Quit"]
@@ -236,6 +255,9 @@ function upsertHabit_(habit) {
     category: String(habit.category || "Health"),
     sort_order: Number(habit.sortOrder || 0),
     is_archived: Boolean(habit.isArchived),
+    is_pinned: Boolean(habit.isPinned),
+    paused_until: String(habit.pausedUntil || ""),
+    goal_days: Number(habit.goalDays || 0),
     reminder_enabled: Boolean(habit.reminderEnabled),
     reminder_time: String(habit.reminderTime || "09:00"),
     reminder_days: JSON.stringify(habit.reminderDays || [1, 2, 3, 4, 5, 6, 7]),
@@ -246,6 +268,7 @@ function upsertHabit_(habit) {
     quit_start_date: String(habit.quitStartDate || ""),
     time_of_day: String(habit.timeOfDay || "anytime"),
     stacking_cue: String(habit.stackingCue || ""),
+    checklist_items: JSON.stringify(habit.checklistItems || []),
     created_at: String(habit.createdAt || new Date().toISOString())
   };
 
@@ -331,6 +354,8 @@ function upsertLog_(log) {
     date: String(log.date),
     value: Number(log.value || 0),
     is_rest_day: Boolean(log.isRestDay),
+    completed_steps: JSON.stringify(log.completedSteps || []),
+    is_starred: Boolean(log.isStarred),
     note: String(log.note || ""),
     updated_at: String(log.updatedAt || new Date().toISOString())
   };
@@ -343,6 +368,55 @@ function upsertLog_(log) {
     sheet.appendRow(rowValues);
   }
   return { id: logId, value: Number(log.value || 0) };
+}
+
+function batchUpsertLogs_(logs) {
+  if (!Array.isArray(logs) || logs.length === 0) return { count: 0 };
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ensureSheet_(ss, SHEET_LOGS, LOG_HEADERS);
+  const headers = getHeaders_(sheet);
+  const lastRow = sheet.getLastRow();
+
+  const existingRowByKey = {};
+  if (lastRow >= 2) {
+    const habitCol = headers.indexOf("habit_id") + 1;
+    const dateCol = headers.indexOf("date") + 1;
+    const habitVals = sheet.getRange(2, habitCol, lastRow - 1, 1).getValues();
+    const dateVals = sheet.getRange(2, dateCol, lastRow - 1, 1).getValues();
+    for (let i = 0; i < habitVals.length; i++) {
+      const key = String(habitVals[i][0]) + "_" + normalizeDateString_(dateVals[i][0]);
+      existingRowByKey[key] = i + 2;
+    }
+  }
+
+  const toAppend = [];
+  logs.forEach(function (log) {
+    if (!log || !log.habitId || !log.date) return;
+    const key = String(log.habitId) + "_" + String(log.date);
+    const logId = String(log.id || key);
+    const rowObj = {
+      id: logId,
+      habit_id: String(log.habitId),
+      date: String(log.date),
+      value: Number(log.value || 0),
+      is_rest_day: Boolean(log.isRestDay),
+      completed_steps: JSON.stringify(log.completedSteps || []),
+      is_starred: Boolean(log.isStarred),
+      note: String(log.note || ""),
+      updated_at: String(log.updatedAt || new Date().toISOString())
+    };
+    const rowValues = headers.map(function (h) { return rowObj.hasOwnProperty(h) ? rowObj[h] : ""; });
+    if (existingRowByKey.hasOwnProperty(key)) {
+      sheet.getRange(existingRowByKey[key], 1, 1, headers.length).setValues([rowValues]);
+    } else {
+      toAppend.push(rowValues);
+    }
+  });
+
+  if (toAppend.length > 0) {
+    sheet.getRange(sheet.getLastRow() + 1, 1, toAppend.length, headers.length).setValues(toAppend);
+  }
+  return { count: logs.length };
 }
 
 function incrementLog_(habitId, dateStr, delta) {
@@ -372,6 +446,7 @@ function incrementLog_(habitId, dateStr, delta) {
       date: String(dateStr),
       value: nextVal,
       is_rest_day: false,
+      is_starred: false,
       note: "",
       updated_at: nowIso
     };
@@ -391,6 +466,8 @@ function updateSettings_(settings) {
     daily_checkin_enabled: String(Boolean(settings.dailyCheckinEnabled)),
     daily_checkin_time: String(settings.dailyCheckinTime || "21:00"),
     privacy_lock_enabled: String(Boolean(settings.privacyLockEnabled)),
+    sheet_url: String(settings.sheetURL || ""),
+    vacation_mode_until: String(settings.vacationModeUntil || ""),
     categories_json: JSON.stringify(settings.categories || ["Health", "Fitness", "Study", "Mindfulness", "Productivity", "Quit"])
   };
 

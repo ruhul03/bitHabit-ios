@@ -14,6 +14,7 @@ struct SettingsView: View {
     @State private var dailyCheckinEnabled: Bool = false
     @State private var dailyCheckinDate: Date = DateHelper.dateFromTimeString("21:00")
     @State private var privacyLockEnabled: Bool = false
+    @State private var sheetURLString: String = ""
     @State private var newCategory: String = ""
     @State private var statusMessage: String?
     @State private var pingResultMessage: String?
@@ -120,6 +121,40 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    if store.isVacationActive {
+                        HStack {
+                            Text("Paused through \(DateHelper.displayString(from: store.settings.vacationModeUntil))")
+                                .font(.subheadline)
+                            Spacer()
+                            Button("Resume") {
+                                store.endVacationMode()
+                                statusMessage = "Vacation Mode ended."
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    } else {
+                        Menu("Pause All Habits (Rest Days)") {
+                            Button("Pause Today Only") {
+                                store.activateVacationMode(days: 1)
+                                statusMessage = "All habits marked rest for today."
+                            }
+                            Button("Pause 3 Days") {
+                                store.activateVacationMode(days: 3)
+                                statusMessage = "Vacation Mode active for 3 days."
+                            }
+                            Button("Pause 7 Days") {
+                                store.activateVacationMode(days: 7)
+                                statusMessage = "Vacation Mode active for 7 days."
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Vacation Mode")
+                } footer: {
+                    Text("Marks rest days across all active habits so travel or sick days won't break your streaks.")
+                }
+
+                Section {
                     ForEach(store.settings.categories, id: \.self) { cat in
                         HStack {
                             Text(cat)
@@ -195,6 +230,22 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 
+                    TextField("Google Sheet Link (optional, quick open)", text: $sheetURLString)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .onChange(of: sheetURLString) { _, newValue in
+                            var copy = store.settings
+                            copy.sheetURL = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                            store.updateSettings(copy)
+                        }
+
+                    if let url = URL(string: sheetURLString), !sheetURLString.isEmpty {
+                        Link(destination: url) {
+                            Label("Open Raw Google Sheet", systemImage: "arrow.up.right.square")
+                        }
+                    }
+
                     HStack {
                         Button("Save & Sync") {
                             let cfg = APIConfig(scriptURL: scriptURL, apiToken: apiToken)
@@ -220,6 +271,41 @@ struct SettingsView: View {
                             }
                         }
                         .buttonStyle(.bordered)
+                    }
+
+                    HStack(spacing: 12) {
+                        Button("Copy Script URL") {
+                            UIPasteboard.general.string = scriptURL
+                            statusMessage = "Copied Script URL for widget setup."
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+
+                        Button("Copy Token") {
+                            UIPasteboard.general.string = apiToken
+                            statusMessage = "Copied API Token for widget setup."
+                        }
+                        .font(.caption)
+                        .buttonStyle(.bordered)
+                    }
+
+                    if let synced = store.lastSyncedAt {
+                        Text("Last synced: \(synced.formatted(date: .abbreviated, time: .shortened))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if !store.pendingOps.isEmpty {
+                        HStack {
+                            Text("\(store.pendingOps.count) queued offline operation(s)")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                            Spacer()
+                            Button("Clear Queue", role: .destructive) {
+                                store.clearPendingQueue()
+                            }
+                            .font(.caption)
+                        }
                     }
 
                     if let pingResultMessage {
@@ -256,6 +342,7 @@ struct SettingsView: View {
                 dailyCheckinEnabled = store.settings.dailyCheckinEnabled
                 dailyCheckinDate = DateHelper.dateFromTimeString(store.settings.dailyCheckinTime)
                 privacyLockEnabled = store.settings.privacyLockEnabled
+                sheetURLString = store.settings.sheetURL
                 csvBackupURL = store.exportCSVFileURL()
                 jsonBackupURL = store.exportJSONFileURL()
             }

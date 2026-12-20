@@ -17,12 +17,19 @@ struct HabitEditorView: View {
     @State private var category: String = "Health"
     @State private var timeOfDay: TimeOfDay = .anytime
     @State private var stackingCue: String = ""
+    @State private var checklistItems: [String] = []
+    @State private var newChecklistStep: String = ""
     @State private var frequencyType: FrequencyType = .daily
     @State private var weeklyTarget: Int = 3
     @State private var costPerDay: Double = 0
     @State private var hasQuitStartDate: Bool = false
     @State private var quitStartDate: Date = Date()
     @State private var scheduledDays: Set<Int> = [1, 2, 3, 4, 5, 6, 7]
+    @State private var isPinned: Bool = false
+    @State private var hasPausedUntil: Bool = false
+    @State private var pausedUntilDate: Date = Date()
+    @State private var hasChallengeGoal: Bool = false
+    @State private var goalDays: Int = 30
     @State private var reminderEnabled: Bool = false
     @State private var reminderTimeDate: Date = DateHelper.dateFromTimeString("09:00")
     @State private var reminderDays: Set<Int> = [1, 2, 3, 4, 5, 6, 7]
@@ -85,6 +92,38 @@ struct HabitEditorView: View {
                     }
 
                     TextField("Habit stacking cue (e.g. After morning coffee)", text: $stackingCue)
+                    Toggle("Pin to Top of Home", isOn: $isPinned)
+                }
+
+                Section {
+                    ForEach(checklistItems, id: \.self) { step in
+                        HStack {
+                            Image(systemName: "checklist")
+                                .foregroundStyle(Color(hex: colorHex))
+                            Text(step)
+                            Spacer()
+                            Button(role: .destructive) {
+                                checklistItems.removeAll { $0 == step }
+                            } label: {
+                                Image(systemName: "minus.circle")
+                            }
+                        }
+                    }
+                    HStack {
+                        TextField("Add routine step (e.g. Stretch 5m)", text: $newChecklistStep)
+                        Button("Add") {
+                            let trimmed = newChecklistStep.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty && !checklistItems.contains(trimmed) {
+                                checklistItems.append(trimmed)
+                                newChecklistStep = ""
+                            }
+                        }
+                        .disabled(newChecklistStep.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                } header: {
+                    Text("Sub-Checklist Steps (Optional)")
+                } footer: {
+                    Text("Break a routine into smaller checkable steps.")
                 }
 
                 Section("Tracking") {
@@ -134,6 +173,20 @@ struct HabitEditorView: View {
                     Text(frequencyType == .daily
                          ? "Unselected days become automatic rest days and won't break your streak."
                          : "Complete this habit \(weeklyTarget)x on any days each week to grow your weekly streak.")
+                }
+
+                Section("Challenge Goal (Optional)") {
+                    Toggle("Set Challenge Target Days", isOn: $hasChallengeGoal)
+                    if hasChallengeGoal {
+                        Stepper("Goal: \(goalDays) days", value: $goalDays, in: 7...365, step: 1)
+                    }
+                }
+
+                Section("Pause Habit") {
+                    Toggle("Pause Until Date", isOn: $hasPausedUntil)
+                    if hasPausedUntil {
+                        DatePicker("Resume After", selection: $pausedUntilDate, displayedComponents: .date)
+                    }
                 }
 
                 if mode == .quit {
@@ -263,6 +316,16 @@ struct HabitEditorView: View {
             category = h.category
             timeOfDay = h.timeOfDay
             stackingCue = h.stackingCue
+            checklistItems = h.checklistItems
+            isPinned = h.isPinned
+            if !h.pausedUntil.isEmpty, let pd = DateHelper.date(from: h.pausedUntil) {
+                hasPausedUntil = true
+                pausedUntilDate = pd
+            }
+            if h.goalDays > 0 {
+                hasChallengeGoal = true
+                goalDays = h.goalDays
+            }
             scheduledDays = Set(h.scheduledDays)
             frequencyType = h.frequencyType
             weeklyTarget = h.weeklyTarget
@@ -297,6 +360,9 @@ struct HabitEditorView: View {
             category: category,
             sortOrder: existingHabit?.sortOrder ?? 0,
             isArchived: existingHabit?.isArchived ?? false,
+            isPinned: isPinned,
+            pausedUntil: hasPausedUntil ? DateHelper.string(from: pausedUntilDate) : "",
+            goalDays: hasChallengeGoal ? goalDays : 0,
             reminderEnabled: reminderEnabled,
             reminderTime: DateHelper.timeString(from: reminderTimeDate),
             reminderDays: reminderDays.sorted(),
@@ -307,6 +373,7 @@ struct HabitEditorView: View {
             quitStartDate: (mode == .quit && hasQuitStartDate) ? DateHelper.string(from: quitStartDate) : "",
             timeOfDay: timeOfDay,
             stackingCue: stackingCue.trimmingCharacters(in: .whitespacesAndNewlines),
+            checklistItems: checklistItems,
             createdAt: existingHabit?.createdAt ?? ISO8601DateFormatter().string(from: Date())
         )
         store.saveHabit(habit)

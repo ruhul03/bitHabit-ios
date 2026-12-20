@@ -18,7 +18,42 @@ final class BitHabitAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         registerNotificationCategories(center: center)
+        registerQuickActions(application)
         return true
+    }
+
+    private func registerQuickActions(_ application: UIApplication) {
+        application.shortcutItems = [
+            UIApplicationShortcutItem(
+                type: AppQuickAction.newHabit.rawValue,
+                localizedTitle: "New Habit",
+                localizedSubtitle: nil,
+                icon: UIApplicationShortcutIcon(systemImageName: "plus.circle.fill")
+            ),
+            UIApplicationShortcutItem(
+                type: AppQuickAction.insights.rawValue,
+                localizedTitle: "Insights & Journal",
+                localizedSubtitle: nil,
+                icon: UIApplicationShortcutIcon(systemImageName: "chart.bar.xaxis")
+            ),
+            UIApplicationShortcutItem(
+                type: AppQuickAction.logToday.rawValue,
+                localizedTitle: "Log Today",
+                localizedSubtitle: nil,
+                icon: UIApplicationShortcutIcon(systemImageName: "checkmark.circle.fill")
+            )
+        ]
+    }
+
+    func application(
+        _ application: UIApplication,
+        performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        Task { @MainActor in
+            HabitStore.shared.pendingQuickAction = AppQuickAction(rawValue: shortcutItem.type)
+            completionHandler(true)
+        }
     }
 
     private func registerNotificationCategories(center: UNUserNotificationCenter) {
@@ -58,6 +93,12 @@ final class BitHabitAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
         didReceive response: UNNotificationResponse
     ) async {
         let info = response.notification.request.content.userInfo
+        if (info["openDailyReview"] as? Bool) == true {
+            await MainActor.run {
+                HabitStore.shared.openDailyReviewRequested = true
+            }
+            return
+        }
         guard let habitId = info["habitId"] as? String else { return }
 
         switch response.actionIdentifier {
@@ -124,7 +165,14 @@ struct LogHabitByNameIntent: AppIntent {
             } else {
                 nextValue = (existing?.value ?? 0) + max(1, amount)
             }
-            store.upsertLog(habitId: habit.id, date: today, value: nextValue, isRestDay: false, note: existing?.note ?? "")
+            store.upsertLog(
+                habitId: habit.id,
+                date: today,
+                value: nextValue,
+                isRestDay: false,
+                completedSteps: existing?.completedSteps ?? [],
+                note: existing?.note ?? ""
+            )
             return "Logged \(habit.name) for today!"
         }
 

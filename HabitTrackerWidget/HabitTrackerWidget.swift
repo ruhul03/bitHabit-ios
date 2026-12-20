@@ -284,6 +284,7 @@ struct HabitGridWidgetView: View {
                     )
                 }
                 .padding(12)
+                .widgetURL(URL(string: "bithabit://habit/\(habit.id)"))
             } else {
                 Text("No active habits found.")
                     .font(.caption)

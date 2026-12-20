@@ -38,6 +38,7 @@ private struct GenericAck: Decodable {
     let id: String?
     let updated: Int?
     let deleted: String?
+    let count: Int?
 }
 
 private struct IncrementAck: Decodable {
@@ -140,6 +141,16 @@ struct SheetsClient {
             let log: HabitLog
         }
         let _: GenericAck = try await post(Payload(token: trimmedToken, log: log))
+    }
+
+    func batchUpsertLogs(_ logs: [HabitLog]) async throws {
+        guard !logs.isEmpty else { return }
+        struct Payload: Encodable {
+            let token: String
+            let action = "batchUpsertLogs"
+            let logs: [HabitLog]
+        }
+        let _: GenericAck = try await post(Payload(token: trimmedToken, logs: logs))
     }
 
     @discardableResult
