@@ -312,13 +312,13 @@ struct SettingsView: View {
                     if let pingResultMessage {
                         Text(pingResultMessage)
                             .font(.caption)
-                            .foregroundStyle(pingResultMessage.hasPrefix("Connected") ? .green : .red)
+                            .foregroundStyle(pingResultMessage.hasPrefix("Connected") ? Color.green : Color.red)
                     }
 
                     if let statusMessage {
                         Text(statusMessage)
                             .font(.caption)
-                            .foregroundStyle(store.lastError == nil ? .green : .red)
+                            .foregroundStyle(store.lastError == nil ? Color.green : Color.red)
                     }
                 } header: {
                     Text("Google Sheets Database")

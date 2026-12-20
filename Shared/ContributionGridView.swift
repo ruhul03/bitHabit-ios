@@ -54,6 +54,15 @@ struct ContributionGridView: View {
         return nil
     }
 
+    private func weekdayRowLabel(_ row: Int) -> String {
+        switch row {
+        case 1: return "M"
+        case 3: return "W"
+        case 5: return "F"
+        default: return ""
+        }
+    }
+
     var body: some View {
         let cols = gridColumns
         HStack(alignment: .top, spacing: 6) {
@@ -61,13 +70,7 @@ struct ContributionGridView: View {
                 VStack(spacing: spacing) {
                     Color.clear.frame(height: 14)
                     ForEach(0..<7, id: \.self) { row in
-                        let label: String = switch row {
-                        case 1: "M"
-                        case 3: "W"
-                        case 5: "F"
-                        default: ""
-                        }
-                        Text(label)
+                        Text(weekdayRowLabel(row))
                             .font(.system(size: 9, weight: .medium))
                             .foregroundStyle(.secondary)
                             .frame(width: 12, height: cellSize)

@@ -69,7 +69,7 @@ struct OnboardingView: View {
                             }
                             Spacer()
                             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(isSelected ? .green : .secondary)
+                                .foregroundStyle(isSelected ? Color.green : Color.secondary)
                         }
                         .padding(12)
                         .background(Color(.secondarySystemGroupedBackground))
@@ -140,7 +140,7 @@ struct OnboardingView: View {
                 if let pingMessage {
                     Text(pingMessage)
                         .font(.caption)
-                        .foregroundStyle(pingMessage.hasPrefix("Connected") ? .green : .red)
+                        .foregroundStyle(pingMessage.hasPrefix("Connected") ? Color.green : Color.red)
                 }
             }
             .padding(.horizontal)

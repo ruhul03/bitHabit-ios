@@ -28,8 +28,8 @@ enum WidgetThemeChoice: String, AppEnum {
 }
 
 struct HabitWidgetConfigIntent: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "Configure BitHabit Widget"
-    static var description = IntentDescription("Connects directly to your Google Sheets Apps Script endpoint.")
+    static let title: LocalizedStringResource = "Configure BitHabit Widget"
+    static let description = IntentDescription("Connects directly to your Google Sheets Apps Script endpoint.")
 
     @Parameter(title: "Apps Script URL", default: "")
     var scriptURL: String
@@ -47,7 +47,7 @@ struct HabitWidgetConfigIntent: WidgetConfigurationIntent {
 // MARK: - Interactive Check-In Intent (iOS 17+)
 
 struct QuickCheckInIntent: AppIntent {
-    static var title: LocalizedStringResource = "Quick Habit Check-In"
+    static let title: LocalizedStringResource = "Quick Habit Check-In"
 
     @Parameter(title: "Apps Script URL")
     var scriptURL: String
@@ -471,7 +471,7 @@ struct TodaySummaryWidgetView: View {
                             delta: 1
                         )) {
                             Image(systemName: eval.isRest ? "moon.zzz.fill" : (eval.isSuccess ? "checkmark.circle.fill" : "circle"))
-                                .foregroundStyle(eval.isRest ? .cyan : (eval.isSuccess ? habit.color : palette.secondaryText))
+                                .foregroundStyle(eval.isRest ? Color.cyan : (eval.isSuccess ? habit.color : palette.secondaryText))
                         }
                         .buttonStyle(.plain)
                     }

@@ -211,7 +211,7 @@ struct StatsView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .background((stats.delta >= 0 ? Color.green : Color.orange).opacity(0.16))
-                    .foregroundStyle(stats.delta >= 0 ? .green : .orange)
+                    .foregroundStyle(stats.delta >= 0 ? Color.green : Color.orange)
                     .clipShape(Capsule())
             }
 
@@ -355,7 +355,7 @@ struct StatsView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(starredOnly ? Color.yellow.opacity(0.22) : Color.primary.opacity(0.07))
-                        .foregroundStyle(starredOnly ? .yellow : .secondary)
+                        .foregroundStyle(starredOnly ? Color.yellow : Color.secondary)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)

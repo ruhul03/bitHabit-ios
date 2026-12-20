@@ -20,7 +20,7 @@ targets:
       - path: HabitTrackerApp
       - path: Shared
     info:
-      path: HabitTrackerApp/Info.plist
+      path: SupportingFiles/App-Info.plist
       properties:
         CFBundleDisplayName: BitHabit
         LSRequiresIPhoneOS: true
@@ -52,7 +52,7 @@ targets:
       - path: HabitTrackerWidget
       - path: Shared
     info:
-      path: HabitTrackerWidget/Info.plist
+      path: SupportingFiles/Widget-Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.bithabit.widget

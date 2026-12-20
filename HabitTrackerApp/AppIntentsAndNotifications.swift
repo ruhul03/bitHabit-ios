@@ -133,8 +133,8 @@ final class BitHabitAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
 // MARK: - Siri & Apple Shortcuts AppIntent & AppEntity
 
 struct HabitEntity: AppEntity {
-    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Habit")
-    static var defaultQuery = HabitEntityQuery()
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = TypeDisplayRepresentation(name: "Habit")
+    static let defaultQuery = HabitEntityQuery()
 
     var id: String
     var name: String
@@ -145,6 +145,8 @@ struct HabitEntity: AppEntity {
 }
 
 struct HabitEntityQuery: EntityStringQuery {
+    typealias Entity = HabitEntity
+
     func entities(for identifiers: [String]) async throws -> [HabitEntity] {
         await MainActor.run {
             let active = HabitStore.shared.activeHabits
@@ -171,8 +173,8 @@ struct HabitEntityQuery: EntityStringQuery {
 }
 
 struct LogHabitShortcutIntent: AppIntent {
-    static var title: LocalizedStringResource = "Log Habit"
-    static var description = IntentDescription("Logs a check-in or amount for one of your BitHabit habits.")
+    static let title: LocalizedStringResource = "Log Habit"
+    static let description = IntentDescription("Logs a check-in or amount for one of your BitHabit habits.")
 
     @Parameter(title: "Habit")
     var habit: HabitEntity
@@ -212,8 +214,8 @@ struct LogHabitShortcutIntent: AppIntent {
 }
 
 struct LogHabitByNameIntent: AppIntent {
-    static var title: LocalizedStringResource = "Log Habit by Name"
-    static var description = IntentDescription("Logs a check-in or amount for a habit matching text.")
+    static let title: LocalizedStringResource = "Log Habit by Name"
+    static let description = IntentDescription("Logs a check-in or amount for a habit matching text.")
 
     @Parameter(title: "Habit Name")
     var habitName: String
@@ -261,7 +263,7 @@ struct LogHabitByNameIntent: AppIntent {
 }
 
 struct BitHabitShortcuts: AppShortcutsProvider {
-    static var shortcutTileColor: ShortcutTileColor = .green
+    static let shortcutTileColor: ShortcutTileColor = .lime
 
     @AppShortcutsBuilder
     static var appShortcuts: [AppShortcut] {
@@ -269,8 +271,7 @@ struct BitHabitShortcuts: AppShortcutsProvider {
             intent: LogHabitShortcutIntent(),
             phrases: [
                 "Log \(\.$habit) in \(.applicationName)",
-                "Check in \(\.$habit) with \(.applicationName)",
-                "Track a habit in \(.applicationName)"
+                "Check in \(\.$habit) with \(.applicationName)"
             ],
             shortTitle: "Log Habit",
             systemImageName: "checkmark.square.fill"

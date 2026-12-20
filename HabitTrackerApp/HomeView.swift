@@ -389,7 +389,7 @@ struct HomeView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(showRemainingOnly ? Color.accentColor : Color.primary.opacity(0.08))
-                        .foregroundStyle(showRemainingOnly ? .white : .primary)
+                        .foregroundStyle(showRemainingOnly ? Color.white : Color.primary)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -733,7 +733,7 @@ struct HomeView: View {
             Spacer()
             Image(systemName: showRemainingOnly ? "party.popper.fill" : "square.grid.3x3.fill.badge.plus")
                 .font(.system(size: 46))
-                .foregroundStyle(showRemainingOnly ? .green : .secondary)
+                .foregroundStyle(showRemainingOnly ? Color.green : Color.secondary)
             Text(showRemainingOnly ? "Everything completed!" : "No habits match")
                 .font(.headline)
             Text(showRemainingOnly
@@ -885,7 +885,7 @@ struct HabitCardView: View {
                             .foregroundStyle(.secondary)
                         Text(progressLabel)
                             .font(.caption)
-                            .foregroundStyle(targetEval.isRest ? .cyan : .secondary)
+                            .foregroundStyle(targetEval.isRest ? Color.cyan : Color.secondary)
                         if streakText != "0d" && streakText != "0w" {
                             Text("• 🔥 \(streakText)")
                                 .font(.caption.weight(.semibold))

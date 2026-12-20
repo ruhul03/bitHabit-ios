@@ -231,7 +231,7 @@ struct HabitEditorView: View {
                                     .fill(icon == sym ? Color(hex: colorHex).opacity(0.2) : Color(.tertiarySystemFill))
                                     .frame(height: 40)
                                 Image(systemName: sym)
-                                    .foregroundStyle(icon == sym ? Color(hex: colorHex) : .primary)
+                                    .foregroundStyle(icon == sym ? Color(hex: colorHex) : Color.primary)
                             }
                             .onTapGesture { icon = sym }
                         }
@@ -278,7 +278,7 @@ struct HabitEditorView: View {
                         .font(.caption.weight(.bold))
                         .frame(width: 32, height: 32)
                         .background(selected ? Color(hex: colorHex) : Color(.tertiarySystemFill))
-                        .foregroundStyle(selected ? .white : .primary)
+                        .foregroundStyle(selected ? Color.white : Color.primary)
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
