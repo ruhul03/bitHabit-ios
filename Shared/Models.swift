@@ -563,7 +563,6 @@ enum StreakCalculator {
             start = cal.startOfDay(for: explicit)
         } else {
             let cleanDays = currentDailyStreak(for: habit, logsByDate: logsByDate)
-            let secs = TimeInterval(cleanDays * 86400)
             let hours = (cleanDays * 24) % 24
             return (cleanDays, hours, Double(cleanDays) * habit.costPerDay)
         }

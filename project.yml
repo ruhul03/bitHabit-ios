@@ -23,6 +23,8 @@ targets:
       path: SupportingFiles/App-Info.plist
       properties:
         CFBundleDisplayName: BitHabit
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIApplicationSceneManifest:
