@@ -1,0 +1,54 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned app & widget extension
+        run: |
+          xcodebuild build \
+            -project HabitTracker.xcodeproj \
+            -scheme HabitTracker \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            -derivedDataPath DerivedData
+
+      - name: Package unsigned IPA
+        run: |
+          PRODUCTS_DIR="DerivedData/Build/Products/Release-iphoneos"
+          rm -rf Payload HabitTracker-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$PRODUCTS_DIR/HabitTracker.app" Payload/
+
+          mkdir -p Payload/HabitTracker.app/PlugIns
+          if [ -d "$PRODUCTS_DIR/HabitTrackerWidget.appex" ] && [ ! -d "Payload/HabitTracker.app/PlugIns/HabitTrackerWidget.appex" ]; then
+            cp -R "$PRODUCTS_DIR/HabitTrackerWidget.appex" Payload/HabitTracker.app/PlugIns/
+          fi
+
+          zip -qr HabitTracker-unsigned.ipa Payload
+          rm -rf Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HabitTracker-unsigned-ipa
+          path: HabitTracker-unsigned.ipa

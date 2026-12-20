@@ -1,0 +1,643 @@
+import Foundation
+import LocalAuthentication
+import SwiftUI
+import UserNotifications
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
+
+enum PendingOperation: Codable, Identifiable {
+    case upsertHabit(id: UUID, habit: Habit)
+    case reorderHabits(id: UUID, orderedIds: [String])
+    case archiveHabit(id: UUID, habitId: String, isArchived: Bool)
+    case deleteHabit(id: UUID, habitId: String)
+    case upsertLog(id: UUID, log: HabitLog)
+    case updateSettings(id: UUID, settings: AppSettings)
+
+    var id: UUID {
+        switch self {
+        case .upsertHabit(let id, _),
+             .reorderHabits(let id, _),
+             .archiveHabit(let id, _, _),
+             .deleteHabit(let id, _),
+             .upsertLog(let id, _),
+             .updateSettings(let id, _):
+            return id
+        }
+    }
+}
+
+struct UndoCheckInBanner: Equatable {
+    let habitId: String
+    let habitName: String
+    let date: String
+    let previousLog: HabitLog?
+}
+
+struct WeekdayStat: Identifiable {
+    let id: Int // 1 = Sun ... 7 = Sat
+    let label: String
+    let rate: Double // 0...100
+    let successes: Int
+}
+
+@MainActor
+final class HabitStore: ObservableObject {
+    @Published var habits: [Habit] = []
+    @Published var logs: [HabitLog] = []
+    @Published var settings: AppSettings = AppSettings()
+    @Published var apiConfig: APIConfig
+
+    @Published var isSyncing: Bool = false
+    @Published var pendingOps: [PendingOperation] = []
+    @Published var lastError: String?
+    @Published var lastSyncedAt: Date?
+    @Published var undoBanner: UndoCheckInBanner?
+    @Published var isUnlocked: Bool = true
+
+    private let cacheURL: URL
+    private let queueURL: URL
+    private let configKey = "habit_tracker_api_config_v1"
+    private var undoDismissTask: Task<Void, Never>?
+
+    init() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        self.cacheURL = docs.appendingPathComponent("habit_cache_v1.json")
+        self.queueURL = docs.appendingPathComponent("pending_ops_v1.json")
+
+        if let data = UserDefaults.standard.data(forKey: configKey),
+           let savedConfig = try? JSONDecoder().decode(APIConfig.self, from: data) {
+            self.apiConfig = savedConfig
+        } else {
+            self.apiConfig = APIConfig(scriptURL: "", apiToken: "")
+        }
+
+        loadCache()
+        loadQueue()
+        if settings.privacyLockEnabled {
+            isUnlocked = false
+        }
+    }
+
+    var activeHabits: [Habit] {
+        habits.filter { !$0.isArchived }.sorted { $0.sortOrder < $1.sortOrder }
+    }
+
+    var archivedHabits: [Habit] {
+        habits.filter { $0.isArchived }.sorted { $0.sortOrder < $1.sortOrder }
+    }
+
+    var todayProgress: (done: Int, total: Int) {
+        let today = Date()
+        let scheduled = activeHabits.filter { $0.isScheduled(on: today) }
+        let targetList = scheduled.isEmpty ? activeHabits : scheduled
+        let doneCount = targetList.filter { habit in
+            let l = log(habitId: habit.id, date: DateHelper.todayString)
+            return habit.evaluate(log: l).isSuccess
+        }.count
+        return (doneCount, targetList.count)
+    }
+
+    func logsMap(for habitId: String) -> [String: HabitLog] {
+        var map: [String: HabitLog] = [:]
+        for log in logs where log.habitId == habitId {
+            map[log.date] = log
+        }
+        return map
+    }
+
+    func log(habitId: String, date: String) -> HabitLog? {
+        logs.first { $0.habitId == habitId && $0.date == date }
+    }
+
+    // MARK: - Streak & Analytics Engine
+
+    func currentStreak(for habit: Habit) -> Int {
+        let map = logsMap(for: habit.id)
+        let cal = Calendar.current
+        var streak = 0
+        var day = cal.startOfDay(for: Date())
+
+        let todayKey = DateHelper.string(from: day)
+        let todayEval = habit.evaluate(log: map[todayKey])
+        if !todayEval.isSuccess {
+            guard let yesterday = cal.date(byAdding: .day, value: -1, to: day) else { return 0 }
+            day = yesterday
+        }
+
+        // Look back up to 5 years safely
+        for _ in 0..<1825 {
+            let key = DateHelper.string(from: day)
+            let log = map[key]
+            let eval = habit.evaluate(log: log)
+
+            if eval.isSuccess {
+                streak += 1
+            } else if eval.isRest || !habit.isScheduled(on: day) {
+                // Rest day or unscheduled day preserves streak without adding or breaking
+            } else {
+                break
+            }
+            guard let prev = cal.date(byAdding: .day, value: -1, to: day) else { break }
+            day = prev
+        }
+        return streak
+    }
+
+    func longestStreak(for habit: Habit) -> Int {
+        let map = logsMap(for: habit.id)
+        let cal = Calendar.current
+        let sortedDates = map.keys.compactMap { DateHelper.date(from: $0) }.sorted()
+        guard let firstDate = sortedDates.first else { return 0 }
+
+        var cursor = cal.startOfDay(for: firstDate)
+        let today = cal.startOfDay(for: Date())
+        var best = 0
+        var current = 0
+
+        while cursor <= today {
+            let key = DateHelper.string(from: cursor)
+            let eval = habit.evaluate(log: map[key])
+            if eval.isSuccess {
+                current += 1
+                best = max(best, current)
+            } else if eval.isRest || !habit.isScheduled(on: cursor) {
+                // Preserve current streak
+            } else {
+                current = 0
+            }
+            guard let next = cal.date(byAdding: .day, value: 1, to: cursor) else { break }
+            cursor = next
+        }
+        return best
+    }
+
+    func completionRate(for habit: Habit, days: Int?) -> Double {
+        let map = logsMap(for: habit.id)
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+
+        let dates: [Date]
+        if let days {
+            dates = DateHelper.daysBack(days, from: today)
+        } else {
+            let created = ISO8601DateFormatter().date(from: habit.createdAt) ?? today
+            let earliestLog = map.keys.compactMap { DateHelper.date(from: $0) }.min()
+            let start = cal.startOfDay(for: min(created, earliestLog ?? today))
+            let totalDays = max(1, (cal.dateComponents([.day], from: start, to: today).day ?? 0) + 1)
+            dates = DateHelper.daysBack(min(totalDays, 3650), from: today)
+        }
+
+        var eligible = 0
+        var successes = 0
+        for d in dates {
+            let log = map[DateHelper.string(from: d)]
+            let eval = habit.evaluate(log: log)
+            if eval.isRest || !habit.isScheduled(on: d) { continue }
+            eligible += 1
+            if eval.isSuccess { successes += 1 }
+        }
+        guard eligible > 0 else { return 0 }
+        return (Double(successes) / Double(eligible)) * 100.0
+    }
+
+    func totalVolume(for habit: Habit) -> Double {
+        logs.filter { $0.habitId == habit.id && !$0.isRestDay && $0.value > 0 }
+            .reduce(0) { $0 + $1.value }
+    }
+
+    func weekdayBreakdown(for habit: Habit) -> [WeekdayStat] {
+        let labels = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+        let map = logsMap(for: habit.id)
+        let cal = Calendar.current
+        let dates = DateHelper.daysBack(90)
+
+        return (1...7).map { wd in
+            var eligible = 0
+            var successes = 0
+            for d in dates where cal.component(.weekday, from: d) == wd {
+                let eval = habit.evaluate(log: map[DateHelper.string(from: d)])
+                if eval.isRest || !habit.isScheduled(on: d) { continue }
+                eligible += 1
+                if eval.isSuccess { successes += 1 }
+            }
+            let rate = eligible > 0 ? (Double(successes) / Double(eligible)) * 100.0 : 0
+            return WeekdayStat(id: wd, label: labels[wd - 1], rate: rate, successes: successes)
+        }
+    }
+
+    // MARK: - Persistence & Offline Queue
+
+    private func loadCache() {
+        guard let data = try? Data(contentsOf: cacheURL),
+              let snapshot = try? JSONDecoder().decode(LocalStoreSnapshot.self, from: data) else {
+            return
+        }
+        self.habits = snapshot.habits
+        self.logs = snapshot.logs
+        self.settings = snapshot.settings
+        self.lastSyncedAt = snapshot.lastSyncedAt
+    }
+
+    private func saveCache() {
+        let snapshot = LocalStoreSnapshot(
+            habits: habits,
+            logs: logs,
+            settings: settings,
+            lastSyncedAt: lastSyncedAt
+        )
+        if let data = try? JSONEncoder().encode(snapshot) {
+            try? data.write(to: cacheURL, options: [.atomic])
+        }
+        #if canImport(WidgetKit)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
+    }
+
+    private func loadQueue() {
+        guard let data = try? Data(contentsOf: queueURL),
+              let saved = try? JSONDecoder().decode([PendingOperation].self, from: data) else {
+            return
+        }
+        self.pendingOps = saved
+    }
+
+    private func saveQueue() {
+        if let data = try? JSONEncoder().encode(pendingOps) {
+            try? data.write(to: queueURL, options: [.atomic])
+        }
+    }
+
+    func saveAPIConfig(_ newConfig: APIConfig) {
+        self.apiConfig = newConfig
+        if let data = try? JSONEncoder().encode(newConfig) {
+            UserDefaults.standard.set(data, forKey: configKey)
+        }
+    }
+
+    func syncFromCloud() async {
+        guard apiConfig.isValid else { return }
+        isSyncing = true
+        lastError = nil
+        defer { isSyncing = false }
+
+        // Flush pending offline operations BEFORE pulling cloud snapshot
+        await flushQueue()
+        guard pendingOps.isEmpty else { return }
+
+        do {
+            let payload = try await SheetsClient(config: apiConfig).bootstrap()
+            self.habits = payload.habits.sorted { $0.sortOrder < $1.sortOrder }
+            self.logs = payload.logs
+            self.settings = payload.settings
+            self.lastSyncedAt = Date()
+            saveCache()
+            await rescheduleAllNotifications()
+        } catch {
+            self.lastError = error.localizedDescription
+        }
+    }
+
+    private func enqueueAndFlush(_ op: PendingOperation) {
+        pendingOps.append(op)
+        saveQueue()
+        Task { await flushQueue() }
+    }
+
+    func flushQueue() async {
+        guard apiConfig.isValid, !pendingOps.isEmpty else { return }
+        let client = SheetsClient(config: apiConfig)
+
+        while let next = pendingOps.first {
+            do {
+                switch next {
+                case .upsertHabit(_, let habit):
+                    try await client.upsertHabit(habit)
+                case .reorderHabits(_, let orderedIds):
+                    try await client.reorderHabits(orderedIds: orderedIds)
+                case .archiveHabit(_, let habitId, let isArchived):
+                    try await client.archiveHabit(habitId: habitId, isArchived: isArchived)
+                case .deleteHabit(_, let habitId):
+                    try await client.deleteHabit(habitId: habitId)
+                case .upsertLog(_, let log):
+                    try await client.upsertLog(log)
+                case .updateSettings(_, let settings):
+                    try await client.updateSettings(settings)
+                }
+                pendingOps.removeFirst()
+                saveQueue()
+                lastSyncedAt = Date()
+                lastError = nil
+            } catch {
+                lastError = "Offline/Sync queued (\(pendingOps.count)): \(error.localizedDescription)"
+                break
+            }
+        }
+    }
+
+    // MARK: - Habit CRUD
+
+    func saveHabit(_ habit: Habit) {
+        var updated = habit
+        if let idx = habits.firstIndex(where: { $0.id == updated.id }) {
+            habits[idx] = updated
+        } else {
+            updated.sortOrder = (habits.map(\.sortOrder).max() ?? -1) + 1
+            habits.append(updated)
+        }
+        saveCache()
+
+        Task { await scheduleNotification(for: updated) }
+        enqueueAndFlush(.upsertHabit(id: UUID(), habit: updated))
+    }
+
+    func reorderActiveHabits(from source: IndexSet, to destination: Int) {
+        var active = activeHabits
+        active.move(fromOffsets: source, toOffset: destination)
+        for (index, item) in active.enumerated() {
+            if let idx = habits.firstIndex(where: { $0.id == item.id }) {
+                habits[idx].sortOrder = index
+            }
+        }
+        let orderedIds = active.map(\.id)
+        saveCache()
+        enqueueAndFlush(.reorderHabits(id: UUID(), orderedIds: orderedIds))
+    }
+
+    func setArchived(_ habit: Habit, archived: Bool) {
+        guard let idx = habits.firstIndex(where: { $0.id == habit.id }) else { return }
+        habits[idx].isArchived = archived
+        saveCache()
+
+        if archived {
+            removeNotifications(for: habit.id)
+        } else {
+            Task { await scheduleNotification(for: habits[idx]) }
+        }
+        enqueueAndFlush(.archiveHabit(id: UUID(), habitId: habit.id, isArchived: archived))
+    }
+
+    func deleteHabit(_ habit: Habit) {
+        habits.removeAll { $0.id == habit.id }
+        logs.removeAll { $0.habitId == habit.id }
+        saveCache()
+        removeNotifications(for: habit.id)
+        enqueueAndFlush(.deleteHabit(id: UUID(), habitId: habit.id))
+    }
+
+    // MARK: - Logging, Rest Days, Notes & Undo
+
+    func quickCheckIn(habit: Habit, date: String = DateHelper.todayString) {
+        let existing = log(habitId: habit.id, date: date)
+        let currentVal = existing?.value ?? 0
+        let nextVal: Double
+
+        switch habit.mode {
+        case .build:
+            if habit.trackingType == .yesNo && habit.effectiveTarget <= 1 {
+                nextVal = currentVal >= 1 ? 0 : 1
+            } else {
+                nextVal = currentVal + 1
+            }
+        case .quit:
+            if habit.trackingType == .yesNo {
+                if existing == nil || existing?.isRestDay == true || currentVal == 0 {
+                    nextVal = 1
+                } else if currentVal >= 1 {
+                    nextVal = -1
+                } else {
+                    nextVal = 0
+                }
+            } else {
+                nextVal = currentVal + 1
+            }
+        }
+
+        showUndoBanner(habit: habit, date: date, previousLog: existing)
+        upsertLog(habitId: habit.id, date: date, value: nextVal, isRestDay: false, note: existing?.note ?? "")
+    }
+
+    func toggleRestDay(habit: Habit, date: String = DateHelper.todayString) {
+        let existing = log(habitId: habit.id, date: date)
+        let nextRest = !(existing?.isRestDay ?? false)
+        showUndoBanner(habit: habit, date: date, previousLog: existing)
+        upsertLog(
+            habitId: habit.id,
+            date: date,
+            value: nextRest ? 0 : (existing?.value ?? 0),
+            isRestDay: nextRest,
+            note: existing?.note ?? ""
+        )
+    }
+
+    func resetDay(habit: Habit, date: String = DateHelper.todayString) {
+        let existing = log(habitId: habit.id, date: date)
+        showUndoBanner(habit: habit, date: date, previousLog: existing)
+        upsertLog(habitId: habit.id, date: date, value: 0, isRestDay: false, note: existing?.note ?? "")
+    }
+
+    func upsertLog(habitId: String, date: String, value: Double, isRestDay: Bool = false, note: String) {
+        let updated = HabitLog(habitId: habitId, date: date, value: value, isRestDay: isRestDay, note: note)
+        if let idx = logs.firstIndex(where: { $0.habitId == habitId && $0.date == date }) {
+            logs[idx] = updated
+        } else {
+            logs.append(updated)
+        }
+        saveCache()
+        enqueueAndFlush(.upsertLog(id: UUID(), log: updated))
+    }
+
+    private func showUndoBanner(habit: Habit, date: String, previousLog: HabitLog?) {
+        undoDismissTask?.cancel()
+        withAnimation(.spring(response: 0.3)) {
+            undoBanner = UndoCheckInBanner(
+                habitId: habit.id,
+                habitName: habit.name,
+                date: date,
+                previousLog: previousLog
+            )
+        }
+        undoDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            if !Task.isCancelled {
+                withAnimation { undoBanner = nil }
+            }
+        }
+    }
+
+    func performUndo() {
+        guard let banner = undoBanner else { return }
+        undoDismissTask?.cancel()
+        withAnimation { undoBanner = nil }
+
+        if let prev = banner.previousLog {
+            upsertLog(habitId: prev.habitId, date: prev.date, value: prev.value, isRestDay: prev.isRestDay, note: prev.note)
+        } else {
+            upsertLog(habitId: banner.habitId, date: banner.date, value: 0, isRestDay: false, note: "")
+        }
+    }
+
+    // MARK: - Settings & Categories
+
+    func updateSettings(_ newSettings: AppSettings) {
+        self.settings = newSettings
+        saveCache()
+        Task { await scheduleDailyCheckinReminder() }
+        enqueueAndFlush(.updateSettings(id: UUID(), settings: newSettings))
+    }
+
+    func addCategory(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !settings.categories.contains(trimmed) else { return }
+        var copy = settings
+        copy.categories.append(trimmed)
+        updateSettings(copy)
+    }
+
+    func removeCategory(_ name: String) {
+        var copy = settings
+        copy.categories.removeAll { $0 == name }
+        if copy.categories.isEmpty { copy.categories = ["General"] }
+        updateSettings(copy)
+    }
+
+    // MARK: - Export & Privacy Lock
+
+    func exportJSONFileURL() -> URL? {
+        let snapshot = LocalStoreSnapshot(habits: habits, logs: logs, settings: settings, lastSyncedAt: lastSyncedAt)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(snapshot) else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("BitHabit-Backup-\(DateHelper.todayString).json")
+        try? data.write(to: url, options: [.atomic])
+        return url
+    }
+
+    func exportCSVFileURL() -> URL? {
+        var lines = ["habit_name,category,mode,date,value,is_rest_day,note"]
+        let habitById = Dictionary(uniqueKeysWithValues: habits.map { ($0.id, $0) })
+        for log in logs.sorted(by: { $0.date > $1.date }) {
+            let h = habitById[log.habitId]
+            let cols = [
+                csvEscape(h?.name ?? log.habitId),
+                csvEscape(h?.category ?? ""),
+                csvEscape(h?.mode.rawValue ?? ""),
+                csvEscape(log.date),
+                String(log.value),
+                String(log.isRestDay),
+                csvEscape(log.note)
+            ]
+            lines.append(cols.joined(separator: ","))
+        }
+        let csv = lines.joined(separator: "\n")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("BitHabit-Logs-\(DateHelper.todayString).csv")
+        try? csv.write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    private func csvEscape(_ text: String) -> String {
+        let escaped = text.replacingOccurrences(of: "\"", with: "\"\"")
+        return "\"\(escaped)\""
+    }
+
+    func lockIfNeeded() {
+        if settings.privacyLockEnabled {
+            isUnlocked = false
+        }
+    }
+
+    func authenticate() async {
+        guard settings.privacyLockEnabled else {
+            isUnlocked = true
+            return
+        }
+        let context = LAContext()
+        var error: NSError?
+        if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) {
+            do {
+                let success = try await context.evaluatePolicy(
+                    .deviceOwnerAuthentication,
+                    localizedReason: "Unlock BitHabit to view your habits and notes."
+                )
+                isUnlocked = success
+            } catch {
+                isUnlocked = false
+            }
+        } else {
+            isUnlocked = true
+        }
+    }
+
+    // MARK: - Local Notifications
+
+    func requestNotificationPermission() async -> Bool {
+        do {
+            return try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+        } catch {
+            return false
+        }
+    }
+
+    func rescheduleAllNotifications() async {
+        for habit in activeHabits {
+            await scheduleNotification(for: habit)
+        }
+        await scheduleDailyCheckinReminder()
+    }
+
+    func scheduleNotification(for habit: Habit) async {
+        removeNotifications(for: habit.id)
+        guard habit.reminderEnabled, !habit.isArchived else { return }
+        let granted = await requestNotificationPermission()
+        guard granted else { return }
+
+        let (hour, minute) = DateHelper.timeComponents(from: habit.reminderTime)
+        let center = UNUserNotificationCenter.current()
+        let days = habit.reminderDays.isEmpty ? [1, 2, 3, 4, 5, 6, 7] : habit.reminderDays
+
+        for weekday in days {
+            var comps = DateComponents()
+            comps.weekday = weekday
+            comps.hour = hour
+            comps.minute = minute
+
+            let content = UNMutableNotificationContent()
+            content.title = habit.name
+            content.body = habit.description.isEmpty ? "Time for your habit check-in!" : habit.description
+            content.sound = .default
+
+            let id = "habit_\(habit.id)_\(weekday)"
+            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+            let req = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+            try? await center.add(req)
+        }
+    }
+
+    func removeNotifications(for habitId: String) {
+        let ids = (1...7).map { "habit_\(habitId)_\($0)" }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+    }
+
+    func scheduleDailyCheckinReminder() async {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ["daily_checkin_global"])
+
+        guard settings.dailyCheckinEnabled else { return }
+        let granted = await requestNotificationPermission()
+        guard granted else { return }
+
+        let (hour, minute) = DateHelper.timeComponents(from: settings.dailyCheckinTime)
+        var comps = DateComponents()
+        comps.hour = hour
+        comps.minute = minute
+
+        let content = UNMutableNotificationContent()
+        content.title = "Daily Habit Check-In"
+        content.body = "Review and log your habits for today."
+        content.sound = .default
+
+        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+        let req = UNNotificationRequest(identifier: "daily_checkin_global", content: content, trigger: trigger)
+        try? await center.add(req)
+    }
+}
