@@ -109,7 +109,10 @@ struct HabitWidgetEntry: TimelineEntry {
     var activeHabits: [Habit] {
         (payload?.habits ?? [])
             .filter { !$0.isArchived }
-            .sorted { $0.sortOrder < $1.sortOrder }
+            .sorted {
+                if $0.isPinned != $1.isPinned { return $0.isPinned }
+                return $0.sortOrder < $1.sortOrder
+            }
     }
 
     func logsMap(for habitId: String) -> [String: HabitLog] {
@@ -448,15 +451,19 @@ struct TodaySummaryWidgetView: View {
                     let log = entry.logsMap(for: habit.id)[DateHelper.todayString]
                     let eval = habit.evaluate(log: log)
                     HStack(spacing: 8) {
-                        Image(systemName: habit.icon)
-                            .font(.caption)
-                            .foregroundStyle(habit.color)
-                            .frame(width: 16)
-                        Text(habit.name)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(palette.primaryText)
-                            .lineLimit(1)
-                        Spacer()
+                        Link(destination: URL(string: "bithabit://habit/\(habit.id)")!) {
+                            HStack(spacing: 8) {
+                                Image(systemName: habit.icon)
+                                    .font(.caption)
+                                    .foregroundStyle(habit.color)
+                                    .frame(width: 16)
+                                Text(habit.name)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(palette.primaryText)
+                                    .lineLimit(1)
+                                Spacer()
+                            }
+                        }
                         Button(intent: QuickCheckInIntent(
                             scriptURL: entry.config.scriptURL,
                             apiToken: entry.config.apiToken,
@@ -517,36 +524,38 @@ struct MultiHabitMatrixView: View {
                     ForEach(topHabits) { habit in
                         let map = entry.logsMap(for: habit.id)
                         let streakLabel = StreakCalculator.streakLabel(for: habit, logsByDate: map)
-                        HStack(spacing: 6) {
-                            Image(systemName: habit.icon)
-                                .font(.caption2)
-                                .foregroundStyle(habit.color)
-                                .frame(width: 14)
-                            Text(habit.name)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(palette.primaryText)
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                        Link(destination: URL(string: "bithabit://habit/\(habit.id)")!) {
+                            HStack(spacing: 6) {
+                                Image(systemName: habit.icon)
+                                    .font(.caption2)
+                                    .foregroundStyle(habit.color)
+                                    .frame(width: 14)
+                                Text(habit.name)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.primaryText)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                            HStack(spacing: 4) {
-                                ForEach(last7, id: \.self) { day in
-                                    let eval = habit.evaluate(log: map[DateHelper.string(from: day)])
-                                    let fill: Color = {
-                                        if eval.isRest { return Color.cyan.opacity(0.45) }
-                                        if eval.isSlip { return Color.red.opacity(0.85) }
-                                        if eval.ratio <= 0 { return palette.emptyCell }
-                                        return habit.color.opacity(eval.ratio >= 1 ? 1.0 : 0.45)
-                                    }()
-                                    RoundedRectangle(cornerRadius: tileShape == .circle ? 7 : 3, style: .continuous)
-                                        .fill(fill)
-                                        .frame(width: 14, height: 14)
+                                HStack(spacing: 4) {
+                                    ForEach(last7, id: \.self) { day in
+                                        let eval = habit.evaluate(log: map[DateHelper.string(from: day)])
+                                        let fill: Color = {
+                                            if eval.isRest { return Color.cyan.opacity(0.45) }
+                                            if eval.isSlip { return Color.red.opacity(0.85) }
+                                            if eval.ratio <= 0 { return palette.emptyCell }
+                                            return habit.color.opacity(eval.ratio >= 1 ? 1.0 : 0.45)
+                                        }()
+                                        RoundedRectangle(cornerRadius: tileShape == .circle ? 7 : 3, style: .continuous)
+                                            .fill(fill)
+                                            .frame(width: 14, height: 14)
+                                    }
                                 }
-                            }
 
-                            Text("🔥\(streakLabel)")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(habit.color)
-                                .frame(width: 34, alignment: .trailing)
+                                Text("🔥\(streakLabel)")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(habit.color)
+                                    .frame(width: 34, alignment: .trailing)
+                            }
                         }
                     }
                     Spacer(minLength: 0)

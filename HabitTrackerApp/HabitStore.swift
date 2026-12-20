@@ -372,6 +372,17 @@ final class HabitStore: ObservableObject {
         saveHabit(target)
     }
 
+    func duplicateHabit(_ habit: Habit) {
+        var copy = habit
+        copy.id = UUID().uuidString
+        copy.name = "\(habit.name) Copy"
+        copy.isArchived = false
+        copy.isPinned = false
+        copy.sortOrder = (habits.map(\.sortOrder).max() ?? -1) + 1
+        copy.createdAt = ISO8601DateFormatter().string(from: Date())
+        saveHabit(copy)
+    }
+
     func pauseHabit(_ habit: Habit, days: Int) {
         guard var target = habits.first(where: { $0.id == habit.id }) else { return }
         let cal = Calendar.current

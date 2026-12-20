@@ -7,6 +7,7 @@ struct HomeView: View {
     @AppStorage("bithabit_group_by_time") private var groupByTime: Bool = false
     @AppStorage("bithabit_sort_mode") private var sortModeRaw: String = HabitSortMode.manual.rawValue
     @AppStorage("bithabit_onboarded") private var hasOnboarded: Bool = false
+    @AppStorage("bithabit_tip_dismissed") private var tipDismissed: Bool = false
 
     @State private var selectedCategory: String = "All"
     @State private var searchText: String = ""
@@ -19,6 +20,7 @@ struct HomeView: View {
     @State private var showingArchived: Bool = false
     @State private var showingOnboarding: Bool = false
     @State private var showingDailyReview: Bool = false
+    @State private var deepLinkedHabit: Habit?
     @State private var isReordering: Bool = false
     @State private var quickLogTarget: QuickLogTarget?
 
@@ -122,6 +124,31 @@ struct HomeView: View {
 
                     if !isReordering && !store.activeHabits.isEmpty {
                         progressAndDateHeader
+                        if !tipDismissed {
+                            HStack(spacing: 8) {
+                                Image(systemName: "lightbulb.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.yellow)
+                                Text("Tip: Long-press any habit card for Focus Timer, Pin, Pause, or Rest Day.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button {
+                                    withAnimation { tipDismissed = true }
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(cardBackground)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .padding(.horizontal)
+                            .padding(.top, 6)
+                        }
                         categoryFilterBar
                     }
 
@@ -267,6 +294,11 @@ struct HomeView: View {
                     showingDailyReview = true
                     store.openDailyReviewRequested = false
                 }
+                if let dlId = store.deepLinkHabitId,
+                   let match = store.habits.first(where: { $0.id == dlId }) {
+                    deepLinkedHabit = match
+                    store.deepLinkHabitId = nil
+                }
             }
             .onChange(of: store.pendingQuickAction) { _, action in
                 if action == .newHabit {
@@ -279,6 +311,15 @@ struct HomeView: View {
                     showingDailyReview = true
                     store.openDailyReviewRequested = false
                 }
+            }
+            .onChange(of: store.deepLinkHabitId) { _, dlId in
+                if let dlId, let match = store.habits.first(where: { $0.id == dlId }) {
+                    deepLinkedHabit = match
+                    store.deepLinkHabitId = nil
+                }
+            }
+            .navigationDestination(item: $deepLinkedHabit) { habit in
+                HabitDetailView(habit: habit)
             }
             .sheet(isPresented: $showingOnboarding) {
                 OnboardingView()
@@ -573,6 +614,7 @@ struct HomeView: View {
                 logsByDate: store.logsMap(for: habit.id),
                 streakText: store.streakLabel(for: habit),
                 targetDateString: selectedDateString,
+                completedGoalDays: store.completedDaysCount(for: habit),
                 isCompact: isCompactMode,
                 gridWeeks: store.settings.gridWeeks,
                 tileShape: store.settings.tileShape,
@@ -650,6 +692,12 @@ struct HomeView: View {
                 editingHabit = habit
             } label: {
                 Label("Edit Habit", systemImage: "pencil")
+            }
+
+            Button {
+                store.duplicateHabit(habit)
+            } label: {
+                Label("Duplicate Habit", systemImage: "plus.square.on.square")
             }
 
             Button {
@@ -751,6 +799,7 @@ struct HabitCardView: View {
     let logsByDate: [String: HabitLog]
     let streakText: String
     var targetDateString: String = DateHelper.todayString
+    var completedGoalDays: Int = 0
     var isCompact: Bool = false
     var gridWeeks: Int = 20
     var tileShape: TileShape = .rounded
@@ -841,6 +890,11 @@ struct HabitCardView: View {
                             Text("• 🔥 \(streakText)")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(habit.color)
+                        }
+                        if habit.goalDays > 0 {
+                            Text("• 🏁 \(completedGoalDays)/\(habit.goalDays)d")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }

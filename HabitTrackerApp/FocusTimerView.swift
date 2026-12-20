@@ -197,6 +197,7 @@ struct FocusTimerView: View {
             value: nextVal,
             isRestDay: false,
             completedSteps: existing?.completedSteps ?? [],
+            isStarred: existing?.isStarred ?? false,
             note: existing?.note ?? ""
         )
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
@@ -206,7 +207,7 @@ struct FocusTimerView: View {
     private func startOrUpdateLiveActivity(isPaused: Bool) {
         #if canImport(ActivityKit)
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        let endDate = Date().addingTimeInterval(TimeInterval(max(60, remainingSeconds)))
+        let endDate = Date().addingTimeInterval(TimeInterval(max(1, remainingSeconds)))
         let state = BitHabitFocusAttributes.ContentState(
             endDate: endDate,
             isPaused: isPaused,

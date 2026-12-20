@@ -130,11 +130,90 @@ final class BitHabitAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
     }
 }
 
-// MARK: - Siri & Apple Shortcuts AppIntent
+// MARK: - Siri & Apple Shortcuts AppIntent & AppEntity
+
+struct HabitEntity: AppEntity {
+    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Habit")
+    static var defaultQuery = HabitEntityQuery()
+
+    var id: String
+    var name: String
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(name)")
+    }
+}
+
+struct HabitEntityQuery: EntityStringQuery {
+    func entities(for identifiers: [String]) async throws -> [HabitEntity] {
+        await MainActor.run {
+            let active = HabitStore.shared.activeHabits
+            return identifiers.compactMap { id in
+                active.first(where: { $0.id == id }).map { HabitEntity(id: $0.id, name: $0.name) }
+            }
+        }
+    }
+
+    func entities(matching string: String) async throws -> [HabitEntity] {
+        await MainActor.run {
+            let q = string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return HabitStore.shared.activeHabits
+                .filter { q.isEmpty || $0.name.lowercased().contains(q) }
+                .map { HabitEntity(id: $0.id, name: $0.name) }
+        }
+    }
+
+    func suggestedEntities() async throws -> [HabitEntity] {
+        await MainActor.run {
+            HabitStore.shared.activeHabits.map { HabitEntity(id: $0.id, name: $0.name) }
+        }
+    }
+}
+
+struct LogHabitShortcutIntent: AppIntent {
+    static var title: LocalizedStringResource = "Log Habit"
+    static var description = IntentDescription("Logs a check-in or amount for one of your BitHabit habits.")
+
+    @Parameter(title: "Habit")
+    var habit: HabitEntity
+
+    @Parameter(title: "Amount (optional)", default: 1)
+    var amount: Double
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let message: String = await MainActor.run {
+            let store = HabitStore.shared
+            guard let target = store.activeHabits.first(where: { $0.id == habit.id }) else {
+                return "Could not find \(habit.name)."
+            }
+            let today = DateHelper.todayString
+            let existing = store.log(habitId: target.id, date: today)
+            let nextValue: Double
+            if target.trackingType == .count {
+                nextValue = (existing?.value ?? 0) + max(0, amount)
+            } else if target.mode == .quit {
+                nextValue = 1
+            } else {
+                nextValue = (existing?.value ?? 0) + max(1, amount)
+            }
+            store.upsertLog(
+                habitId: target.id,
+                date: today,
+                value: nextValue,
+                isRestDay: false,
+                completedSteps: existing?.completedSteps ?? [],
+                isStarred: existing?.isStarred ?? false,
+                note: existing?.note ?? ""
+            )
+            return "Logged \(target.name) for today!"
+        }
+        return .result(dialog: IntentDialog(stringLiteral: message))
+    }
+}
 
 struct LogHabitByNameIntent: AppIntent {
-    static var title: LocalizedStringResource = "Log Habit in BitHabit"
-    static var description = IntentDescription("Logs a check-in or amount for a habit by name.")
+    static var title: LocalizedStringResource = "Log Habit by Name"
+    static var description = IntentDescription("Logs a check-in or amount for a habit matching text.")
 
     @Parameter(title: "Habit Name")
     var habitName: String
@@ -171,6 +250,7 @@ struct LogHabitByNameIntent: AppIntent {
                 value: nextValue,
                 isRestDay: false,
                 completedSteps: existing?.completedSteps ?? [],
+                isStarred: existing?.isStarred ?? false,
                 note: existing?.note ?? ""
             )
             return "Logged \(habit.name) for today!"
@@ -186,10 +266,10 @@ struct BitHabitShortcuts: AppShortcutsProvider {
     @AppShortcutsBuilder
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
-            intent: LogHabitByNameIntent(),
+            intent: LogHabitShortcutIntent(),
             phrases: [
-                "Log \(\.$habitName) in \(.applicationName)",
-                "Check in \(\.$habitName) with \(.applicationName)",
+                "Log \(\.$habit) in \(.applicationName)",
+                "Check in \(\.$habit) with \(.applicationName)",
                 "Track a habit in \(.applicationName)"
             ],
             shortTitle: "Log Habit",

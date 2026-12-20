@@ -22,6 +22,7 @@ struct StatsView: View {
     @EnvironmentObject private var store: HabitStore
     @Environment(\.colorScheme) private var colorScheme
     @State private var searchText: String = ""
+    @State private var starredOnly: Bool = false
     @State private var journalEditTarget: JournalEditTarget?
     @State private var selectedMasterDay: SelectedMasterDay?
     @State private var showingWrapped: Bool = false
@@ -92,6 +93,7 @@ struct StatsView: View {
 
         return store.logs
             .filter { !$0.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .filter { !starredOnly || $0.isStarred }
             .sorted { $0.date > $1.date }
             .compactMap { log -> (Habit, HabitLog)? in
                 guard let h = habitMap[log.habitId] else { return nil }
@@ -341,8 +343,23 @@ struct StatsView: View {
 
     private var journalCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Notes Journal (Tap to Edit)")
-                .font(.headline)
+            HStack {
+                Text("Notes Journal (Tap to Edit)")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    withAnimation { starredOnly.toggle() }
+                } label: {
+                    Label("Starred", systemImage: starredOnly ? "star.fill" : "star")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(starredOnly ? Color.yellow.opacity(0.22) : Color.primary.opacity(0.07))
+                        .foregroundStyle(starredOnly ? .yellow : .secondary)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
 
             if journalEntries.isEmpty {
                 Text("Your habit notes across all days will appear here.")
@@ -362,6 +379,11 @@ struct StatsView: View {
                                     Text(item.habit.name)
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.primary)
+                                    if item.log.isStarred {
+                                        Image(systemName: "star.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(.yellow)
+                                    }
                                     Spacer()
                                     Text(DateHelper.displayString(from: item.log.date))
                                         .font(.caption)

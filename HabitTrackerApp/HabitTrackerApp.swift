@@ -107,6 +107,5 @@ private struct PrivacyLockView: View {
                 .buttonStyle(.borderedProminent)
             }
         }
-        .onAppear(perform: onUnlock)
     }
 }

@@ -23,13 +23,18 @@ targets:
       path: HabitTrackerApp/Info.plist
       properties:
         CFBundleDisplayName: BitHabit
+        LSRequiresIPhoneOS: true
         UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         NSFaceIDUsageDescription: "Use Face ID to lock and protect your private habits and notes."
         NSSupportsLiveActivities: true
         CFBundleURLTypes:
-          - CFBundleURLSchemes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: com.personal.bithabit
+            CFBundleURLSchemes:
               - bithabit
     settings:
       base:
@@ -52,3 +57,26 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.bithabit.widget
         SKIP_INSTALL: YES
+
+  BitHabitTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: BitHabitTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.personal.bithabit.tests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: HabitTracker
+
+schemes:
+  HabitTracker:
+    build:
+      targets:
+        HabitTracker: all
+        HabitTrackerWidget: all
+        BitHabitTests: [test]
+    test:
+      targets:
+        - BitHabitTests

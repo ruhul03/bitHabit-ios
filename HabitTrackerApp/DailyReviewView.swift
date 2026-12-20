@@ -170,6 +170,7 @@ struct DailyReviewView: View {
             value: targetVal,
             isRestDay: false,
             completedSteps: existing?.completedSteps ?? [],
+            isStarred: existing?.isStarred ?? false,
             note: noteText
         )
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -185,6 +186,7 @@ struct DailyReviewView: View {
             value: 0,
             isRestDay: true,
             completedSteps: existing?.completedSteps ?? [],
+            isStarred: existing?.isStarred ?? false,
             note: noteText
         )
         reviewedCount += 1

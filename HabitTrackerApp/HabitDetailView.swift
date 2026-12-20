@@ -49,6 +49,7 @@ struct HabitDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerCard
+                challengeProgressCard
                 quitSavingsCard
                 metricsGrid
 
@@ -122,6 +123,12 @@ struct HabitDetailView: View {
                         showingEditor = true
                     } label: {
                         Label("Edit Habit", systemImage: "pencil")
+                    }
+
+                    Button {
+                        store.duplicateHabit(currentHabit)
+                    } label: {
+                        Label("Duplicate Habit", systemImage: "plus.square.on.square")
                     }
 
                     Button {
@@ -244,6 +251,29 @@ struct HabitDetailView: View {
         .padding(14)
         .background(cardBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var challengeProgressCard: some View {
+        if currentHabit.goalDays > 0 {
+            let done = store.completedDaysCount(for: currentHabit)
+            let ratio = min(1.0, Double(done) / Double(currentHabit.goalDays))
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("\(currentHabit.goalDays)-Day Challenge", systemImage: "flag.checkered")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text("\(done) / \(currentHabit.goalDays) days")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(currentHabit.color)
+                }
+                ProgressView(value: ratio)
+                    .tint(currentHabit.color)
+            }
+            .padding(14)
+            .background(cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
     }
 
     @ViewBuilder
@@ -401,9 +431,16 @@ struct HabitDetailView: View {
                         selectedDateItem = SelectedDateItem(id: log.date)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(DateHelper.displayString(from: log.date))
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(currentHabit.color)
+                            HStack {
+                                Text(DateHelper.displayString(from: log.date))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(currentHabit.color)
+                                if log.isStarred {
+                                    Image(systemName: "star.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.yellow)
+                                }
+                            }
                             Text(log.note)
                                 .font(.subheadline)
                                 .foregroundStyle(.primary)
@@ -660,7 +697,9 @@ struct DayLogEditorSheet: View {
     @State private var value: Double = 0
     @State private var isRestDay: Bool = false
     @State private var completedSteps: Set<String> = []
+    @State private var isStarred: Bool = false
     @State private var note: String = ""
+    @FocusState private var isCountFieldFocused: Bool
 
     private let noteChips = ["High Energy", "Tired", "Busy Day", "PR!", "Grateful"]
 
@@ -713,6 +752,7 @@ struct DayLogEditorSheet: View {
                                 TextField("0", value: $value, format: .number)
                                     .keyboardType(.decimalPad)
                                     .multilineTextAlignment(.trailing)
+                                    .focused($isCountFieldFocused)
                                     .frame(width: 100)
                             }
                             HStack(spacing: 10) {
@@ -726,7 +766,7 @@ struct DayLogEditorSheet: View {
                     }
                 }
 
-                Section("Note") {
+                Section {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(noteChips, id: \.self) { chip in
@@ -744,6 +784,11 @@ struct DayLogEditorSheet: View {
                     }
                     TextEditor(text: $note)
                         .frame(minHeight: 110)
+                    Toggle(isOn: $isStarred) {
+                        Label("Star this note", systemImage: isStarred ? "star.fill" : "star")
+                    }
+                } header: {
+                    Text("Note")
                 }
             }
             .navigationTitle(habit.name)
@@ -754,12 +799,18 @@ struct DayLogEditorSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
+                        let finalVal = isRestDay ? 0 : value
+                        let eval = habit.evaluate(logValue: finalVal)
+                        if !isRestDay && eval.isSuccess {
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        }
                         store.upsertLog(
                             habitId: habit.id,
                             date: dateString,
-                            value: isRestDay ? 0 : value,
+                            value: finalVal,
                             isRestDay: isRestDay,
                             completedSteps: isRestDay ? [] : Array(completedSteps),
+                            isStarred: isStarred,
                             note: note
                         )
                         dismiss()
@@ -772,7 +823,11 @@ struct DayLogEditorSheet: View {
                     value = existing.value
                     isRestDay = existing.isRestDay
                     completedSteps = Set(existing.completedSteps)
+                    isStarred = existing.isStarred
                     note = existing.note
+                }
+                if habit.trackingType == .count && !isRestDay {
+                    isCountFieldFocused = true
                 }
             }
         }

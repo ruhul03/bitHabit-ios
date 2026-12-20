@@ -596,3 +596,16 @@ function jsonResponse_(payload) {
     .createTextOutput(JSON.stringify(payload))
     .setMimeType(ContentService.MimeType.JSON);
 }
+
+/**
+ * Optional: Attach to a weekly time-driven Apps Script trigger to save JSON snapshots in Google Drive.
+ */
+function backupToDrive() {
+  const data = getBootstrapData_();
+  const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd");
+  const folderName = "BitHabit Backups";
+  const folders = DriveApp.getFoldersByName(folderName);
+  const folder = folders.hasNext() ? folders.next() : DriveApp.createFolder(folderName);
+  folder.createFile("BitHabit-Backup-" + stamp + ".json", JSON.stringify(data, null, 2), MimeType.PLAIN_TEXT);
+  Logger.log("Saved backup snapshot for " + stamp);
+}

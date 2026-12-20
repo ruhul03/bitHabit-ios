@@ -35,6 +35,7 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: theme) { _, newValue in
+                        guard newValue != store.settings.theme else { return }
                         var copy = store.settings
                         copy.theme = newValue
                         store.updateSettings(copy)
@@ -47,6 +48,7 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: tileShape) { _, newValue in
+                        guard newValue != store.settings.tileShape else { return }
                         var copy = store.settings
                         copy.tileShape = newValue
                         store.updateSettings(copy)
@@ -59,6 +61,7 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: gridWeeks) { _, newValue in
+                        guard newValue != store.settings.gridWeeks else { return }
                         var copy = store.settings
                         copy.gridWeeks = newValue
                         store.updateSettings(copy)
@@ -112,6 +115,7 @@ struct SettingsView: View {
                 Section {
                     Toggle("Lock with Face ID / Passcode", isOn: $privacyLockEnabled)
                         .onChange(of: privacyLockEnabled) { _, newValue in
+                            guard newValue != store.settings.privacyLockEnabled else { return }
                             var copy = store.settings
                             copy.privacyLockEnabled = newValue
                             store.updateSettings(copy)
@@ -234,11 +238,7 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                        .onChange(of: sheetURLString) { _, newValue in
-                            var copy = store.settings
-                            copy.sheetURL = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                            store.updateSettings(copy)
-                        }
+                        .onSubmit { saveSheetLinkIfChanged() }
 
                     if let url = URL(string: sheetURLString), !sheetURLString.isEmpty {
                         Link(destination: url) {
@@ -248,6 +248,7 @@ struct SettingsView: View {
 
                     HStack {
                         Button("Save & Sync") {
+                            saveSheetLinkIfChanged()
                             let cfg = APIConfig(scriptURL: scriptURL, apiToken: apiToken)
                             store.saveAPIConfig(cfg)
                             Task {
@@ -368,6 +369,8 @@ struct SettingsView: View {
             do {
                 let data = try Data(contentsOf: url)
                 try store.restoreFromJSONData(data)
+                csvBackupURL = store.exportCSVFileURL()
+                jsonBackupURL = store.exportJSONFileURL()
                 statusMessage = "Restored backup successfully!"
             } catch {
                 statusMessage = "Restore failed: \(error.localizedDescription)"
@@ -375,6 +378,14 @@ struct SettingsView: View {
         case .failure(let err):
             statusMessage = err.localizedDescription
         }
+    }
+
+    private func saveSheetLinkIfChanged() {
+        let trimmed = sheetURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != store.settings.sheetURL else { return }
+        var copy = store.settings
+        copy.sheetURL = trimmed
+        store.updateSettings(copy)
     }
 
     private func testConnection() {
