@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject private var store: HabitStore
@@ -7,14 +8,20 @@ struct SettingsView: View {
     @State private var scriptURL: String = ""
     @State private var apiToken: String = ""
     @State private var theme: AppTheme = .system
+    @State private var accentColorHex: String = "#22C55E"
     @State private var tileShape: TileShape = .rounded
+    @State private var gridWeeks: Int = 20
     @State private var dailyCheckinEnabled: Bool = false
     @State private var dailyCheckinDate: Date = DateHelper.dateFromTimeString("21:00")
     @State private var privacyLockEnabled: Bool = false
     @State private var newCategory: String = ""
     @State private var statusMessage: String?
+    @State private var pingResultMessage: String?
+    @State private var isTestingPing: Bool = false
     @State private var csvBackupURL: URL?
     @State private var jsonBackupURL: URL?
+    @State private var showingImporter: Bool = false
+    @State private var showingOnboarding: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -42,6 +49,42 @@ struct SettingsView: View {
                         var copy = store.settings
                         copy.tileShape = newValue
                         store.updateSettings(copy)
+                    }
+
+                    Picker("Home Grid Range", selection: $gridWeeks) {
+                        Text("12w").tag(12)
+                        Text("20w").tag(20)
+                        Text("26w").tag(26)
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: gridWeeks) { _, newValue in
+                        var copy = store.settings
+                        copy.gridWeeks = newValue
+                        store.updateSettings(copy)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("App Accent Color")
+                            .font(.subheadline)
+                        HStack(spacing: 12) {
+                            ForEach(HabitPalette.appAccentOptions, id: \.hex) { opt in
+                                Circle()
+                                    .fill(Color(hex: opt.hex))
+                                    .frame(width: 28, height: 28)
+                                    .overlay(
+                                        Circle()
+                                            .stroke(Color.primary, lineWidth: accentColorHex == opt.hex ? 2.5 : 0)
+                                            .padding(-3)
+                                    )
+                                    .onTapGesture {
+                                        accentColorHex = opt.hex
+                                        var copy = store.settings
+                                        copy.accentColorHex = opt.hex
+                                        store.updateSettings(copy)
+                                    }
+                            }
+                        }
+                        .padding(.vertical, 2)
                     }
                 } header: {
                     Text("Appearance")
@@ -113,6 +156,34 @@ struct SettingsView: View {
                             Label("Export Full Backup (JSON)", systemImage: "doc.text")
                         }
                     }
+                    Button {
+                        showingImporter = true
+                    } label: {
+                        Label("Restore from JSON Backup", systemImage: "arrow.down.doc")
+                    }
+                    Button {
+                        showingOnboarding = true
+                    } label: {
+                        Label("Open Setup Walkthrough", systemImage: "sparkles")
+                    }
+                    if store.habits.isEmpty {
+                        Button {
+                            store.loadDemoHabits()
+                            statusMessage = "Loaded 4 starter habits!"
+                        } label: {
+                            Label("Load Demo Habits", systemImage: "wand.and.stars")
+                        }
+                    }
+                }
+
+                Section {
+                    Label("Say \"Hey Siri, log Read in BitHabit\"", systemImage: "mic.fill")
+                        .font(.subheadline)
+                    Text("To auto-log Apple Health metrics (Steps, Workouts, Sleep) for free without paid Apple entitlements, open Apple Shortcuts -> Automation -> run BitHabit's \"Log Habit\" action.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("Siri & Apple Health Automations")
                 }
 
                 Section {
@@ -124,17 +195,38 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 
-                    Button("Save & Sync Google Sheet") {
-                        let cfg = APIConfig(scriptURL: scriptURL, apiToken: apiToken)
-                        store.saveAPIConfig(cfg)
-                        Task {
-                            await store.syncFromCloud()
-                            statusMessage = store.lastError == nil
-                                ? "Synced successfully with Google Sheets!"
-                                : store.lastError
+                    HStack {
+                        Button("Save & Sync") {
+                            let cfg = APIConfig(scriptURL: scriptURL, apiToken: apiToken)
+                            store.saveAPIConfig(cfg)
+                            Task {
+                                await store.syncFromCloud()
+                                statusMessage = store.lastError == nil
+                                    ? "Synced successfully with Google Sheets!"
+                                    : store.lastError
+                            }
                         }
+                        .fontWeight(.semibold)
+
+                        Spacer()
+
+                        Button {
+                            testConnection()
+                        } label: {
+                            if isTestingPing {
+                                ProgressView()
+                            } else {
+                                Text("Test Ping")
+                            }
+                        }
+                        .buttonStyle(.bordered)
                     }
-                    .fontWeight(.semibold)
+
+                    if let pingResultMessage {
+                        Text(pingResultMessage)
+                            .font(.caption)
+                            .foregroundStyle(pingResultMessage.hasPrefix("Connected") ? .green : .red)
+                    }
 
                     if let statusMessage {
                         Text(statusMessage)
@@ -158,12 +250,63 @@ struct SettingsView: View {
                 scriptURL = store.apiConfig.scriptURL
                 apiToken = store.apiConfig.apiToken
                 theme = store.settings.theme
+                accentColorHex = store.settings.accentColorHex
                 tileShape = store.settings.tileShape
+                gridWeeks = store.settings.gridWeeks
                 dailyCheckinEnabled = store.settings.dailyCheckinEnabled
                 dailyCheckinDate = DateHelper.dateFromTimeString(store.settings.dailyCheckinTime)
                 privacyLockEnabled = store.settings.privacyLockEnabled
                 csvBackupURL = store.exportCSVFileURL()
                 jsonBackupURL = store.exportJSONFileURL()
+            }
+            .sheet(isPresented: $showingOnboarding) {
+                OnboardingView()
+            }
+            .fileImporter(
+                isPresented: $showingImporter,
+                allowedContentTypes: [.json],
+                allowsMultipleSelection: false
+            ) { result in
+                handleRestore(result)
+            }
+        }
+    }
+
+    private func handleRestore(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                try store.restoreFromJSONData(data)
+                statusMessage = "Restored backup successfully!"
+            } catch {
+                statusMessage = "Restore failed: \(error.localizedDescription)"
+            }
+        case .failure(let err):
+            statusMessage = err.localizedDescription
+        }
+    }
+
+    private func testConnection() {
+        let cfg = APIConfig(scriptURL: scriptURL, apiToken: apiToken)
+        guard cfg.isValid else {
+            pingResultMessage = "Enter a valid Apps Script URL and API Token first."
+            return
+        }
+        isTestingPing = true
+        pingResultMessage = nil
+        let start = Date()
+        Task {
+            defer { isTestingPing = false }
+            do {
+                _ = try await SheetsClient(config: cfg).ping()
+                let ms = Int(Date().timeIntervalSince(start) * 1000)
+                pingResultMessage = "Connected (\(ms) ms)"
+            } catch {
+                pingResultMessage = error.localizedDescription
             }
         }
     }

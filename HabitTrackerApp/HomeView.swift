@@ -4,13 +4,19 @@ struct HomeView: View {
     @EnvironmentObject private var store: HabitStore
 
     @AppStorage("bithabit_compact_mode") private var isCompactMode: Bool = false
+    @AppStorage("bithabit_group_by_time") private var groupByTime: Bool = false
+    @AppStorage("bithabit_onboarded") private var hasOnboarded: Bool = false
 
     @State private var selectedCategory: String = "All"
+    @State private var searchText: String = ""
+    @State private var selectedDayOffset: Int = 0 // 0 = Today, -1 = Yesterday, ...
     @State private var showRemainingOnly: Bool = false
     @State private var showingEditor: Bool = false
     @State private var editingHabit: Habit?
+    @State private var timerHabit: Habit?
     @State private var showingSettings: Bool = false
     @State private var showingArchived: Bool = false
+    @State private var showingOnboarding: Bool = false
     @State private var isReordering: Bool = false
     @State private var quickLogTarget: QuickLogTarget?
 
@@ -18,6 +24,22 @@ struct HomeView: View {
         let id = UUID()
         let habit: Habit
         let date: String
+    }
+
+    private var selectedDate: Date {
+        Calendar.current.date(byAdding: .day, value: selectedDayOffset, to: Calendar.current.startOfDay(for: Date())) ?? Date()
+    }
+
+    private var selectedDateString: String {
+        DateHelper.string(from: selectedDate)
+    }
+
+    private var selectedDateTitle: String {
+        switch selectedDayOffset {
+        case 0: return "Today"
+        case -1: return "Yesterday"
+        default: return DateHelper.displayString(from: selectedDateString)
+        }
     }
 
     private var pageBackground: Color {
@@ -33,9 +55,17 @@ struct HomeView: View {
         if selectedCategory != "All" {
             list = list.filter { $0.category == selectedCategory }
         }
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            list = list.filter {
+                $0.name.lowercased().contains(q) ||
+                $0.category.lowercased().contains(q) ||
+                $0.stackingCue.lowercased().contains(q)
+            }
+        }
         if showRemainingOnly {
             list = list.filter { habit in
-                let eval = habit.evaluate(log: store.log(habitId: habit.id, date: DateHelper.todayString))
+                let eval = habit.evaluate(log: store.log(habitId: habit.id, date: selectedDateString))
                 return !eval.isSuccess && !eval.isRest
             }
         }
@@ -70,7 +100,7 @@ struct HomeView: View {
                     }
 
                     if !isReordering && !store.activeHabits.isEmpty {
-                        todayProgressHeader
+                        progressAndDateHeader
                         categoryFilterBar
                     }
 
@@ -79,6 +109,8 @@ struct HomeView: View {
                             emptyStateView
                         } else if isReordering {
                             reorderListView
+                        } else if isCompactMode {
+                            compactSwipeListView
                         } else {
                             habitFeedView
                         }
@@ -94,6 +126,7 @@ struct HomeView: View {
                 }
             }
             .navigationTitle("BitHabit")
+            .searchable(text: $searchText, prompt: "Search habits")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Menu {
@@ -116,6 +149,12 @@ struct HomeView: View {
                         }
 
                         Button {
+                            withAnimation { groupByTime.toggle() }
+                        } label: {
+                            Label(groupByTime ? "Flat List" : "Group by Time of Day", systemImage: "clock")
+                        }
+
+                        Button {
                             showingArchived = true
                         } label: {
                             Label("Archived Habits (\(store.archivedHabits.count))", systemImage: "archivebox")
@@ -128,6 +167,12 @@ struct HomeView: View {
                         }
 
                         Divider()
+
+                        Button {
+                            showingOnboarding = true
+                        } label: {
+                            Label("Setup Walkthrough", systemImage: "sparkles")
+                        }
 
                         Button {
                             showingSettings = true
@@ -166,11 +211,23 @@ struct HomeView: View {
                     }
                 }
             }
+            .onAppear {
+                if !hasOnboarded && store.habits.isEmpty && !store.apiConfig.isValid {
+                    hasOnboarded = true
+                    showingOnboarding = true
+                }
+            }
+            .sheet(isPresented: $showingOnboarding) {
+                OnboardingView()
+            }
             .sheet(isPresented: $showingEditor) {
                 HabitEditorView()
             }
             .sheet(item: $editingHabit) { habit in
                 HabitEditorView(existingHabit: habit)
+            }
+            .sheet(item: $timerHabit) { habit in
+                FocusTimerView(habit: habit)
             }
             .sheet(isPresented: $showingSettings) {
                 SettingsView()
@@ -184,48 +241,96 @@ struct HomeView: View {
         }
     }
 
-    private var todayProgressHeader: some View {
-        let progress = store.todayProgress
+    private var progressAndDateHeader: some View {
+        let progress = store.progress(for: selectedDate)
         let ratio = progress.total > 0 ? Double(progress.done) / Double(progress.total) : 0
 
-        return HStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .stroke(Color.primary.opacity(0.1), lineWidth: 5)
-                Circle()
-                    .trim(from: 0, to: ratio)
-                    .stroke(Color.green, style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(.easeOut(duration: 0.35), value: ratio)
-                Text("\(Int(ratio * 100))%")
-                    .font(.caption2.weight(.bold))
-            }
-            .frame(width: 44, height: 44)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(progress.done == progress.total && progress.total > 0 ? "All done for today!" : "Today's Progress")
-                    .font(.subheadline.weight(.semibold))
-                Text("\(progress.done) of \(progress.total) scheduled habits completed")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    showRemainingOnly.toggle()
+        return VStack(spacing: 10) {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle()
+                        .stroke(Color.primary.opacity(0.1), lineWidth: 5)
+                    Circle()
+                        .trim(from: 0, to: ratio)
+                        .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(.easeOut(duration: 0.35), value: ratio)
+                    Text("\(Int(ratio * 100))%")
+                        .font(.caption2.weight(.bold))
                 }
-            } label: {
-                Text(showRemainingOnly ? "Showing Left" : "Remaining")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(showRemainingOnly ? Color.accentColor : Color.primary.opacity(0.08))
-                    .foregroundStyle(showRemainingOnly ? .white : .primary)
-                    .clipShape(Capsule())
+                .frame(width: 44, height: 44)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(progress.done == progress.total && progress.total > 0
+                         ? "All done for \(selectedDateTitle.lowercased())!"
+                         : "\(selectedDateTitle)'s Progress")
+                        .font(.subheadline.weight(.semibold))
+                    Text("\(progress.done) of \(progress.total) scheduled habits completed")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        showRemainingOnly.toggle()
+                    }
+                } label: {
+                    Text(showRemainingOnly ? "Left" : "Remaining")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(showRemainingOnly ? Color.accentColor : Color.primary.opacity(0.08))
+                        .foregroundStyle(showRemainingOnly ? .white : .primary)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation { selectedDayOffset = max(-14, selectedDayOffset - 1) }
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.caption.weight(.bold))
+                        .padding(6)
+                        .background(Color.primary.opacity(0.07))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+
+                Text(selectedDateTitle)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(selectedDayOffset == 0 ? .primary : .orange)
+
+                if selectedDayOffset < 0 {
+                    Button {
+                        withAnimation { selectedDayOffset = min(0, selectedDayOffset + 1) }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .padding(6)
+                            .background(Color.primary.opacity(0.07))
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Button("Back to Today") {
+                        withAnimation { selectedDayOffset = 0 }
+                    }
+                    .font(.caption.weight(.semibold))
+                } else {
+                    Spacer()
+                    Button("Log Yesterday") {
+                        withAnimation { selectedDayOffset = -1 }
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                }
+            }
         }
         .padding(12)
         .background(cardBackground)
@@ -254,7 +359,7 @@ struct HomeView: View {
 
     private var setupBanner: some View {
         Button {
-            showingSettings = true
+            showingOnboarding = true
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "tablecells.badge.ellipsis")
@@ -263,7 +368,7 @@ struct HomeView: View {
                     Text("Connect Google Sheets")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text("Tap to paste your Apps Script URL & API Token")
+                    Text("Tap to open guided setup or paste your Apps Script URL")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -307,69 +412,72 @@ struct HomeView: View {
         }
     }
 
+    private var compactSwipeListView: some View {
+        List {
+            ForEach(filteredHabits) { habit in
+                habitRowLink(for: habit)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            store.quickCheckIn(habit: habit, date: selectedDateString)
+                        } label: {
+                            Label("Done", systemImage: "checkmark")
+                        }
+                        .tint(habit.color)
+                    }
+                    .swipeActions(edge: .trailing) {
+                        Button {
+                            store.toggleRestDay(habit: habit, date: selectedDateString)
+                        } label: {
+                            Label("Rest", systemImage: "moon.zzz")
+                        }
+                        .tint(.cyan)
+
+                        Button {
+                            quickLogTarget = QuickLogTarget(habit: habit, date: selectedDateString)
+                        } label: {
+                            Label("Note", systemImage: "square.and.pencil")
+                        }
+                        .tint(.indigo)
+                    }
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .refreshable {
+            await store.syncFromCloud()
+        }
+    }
+
     private var habitFeedView: some View {
         ScrollView {
-            LazyVStack(spacing: isCompactMode ? 8 : 12) {
-                ForEach(filteredHabits) { habit in
-                    NavigationLink {
-                        HabitDetailView(habit: habit)
-                    } label: {
-                        HabitCardView(
-                            habit: habit,
-                            logsByDate: store.logsMap(for: habit.id),
-                            streak: store.currentStreak(for: habit),
-                            isCompact: isCompactMode,
-                            tileShape: store.settings.tileShape,
-                            cardBackground: cardBackground,
-                            onQuickCheckIn: {
-                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                if habit.trackingType == .count {
-                                    quickLogTarget = QuickLogTarget(habit: habit, date: DateHelper.todayString)
-                                } else {
-                                    store.quickCheckIn(habit: habit)
-                                }
+            LazyVStack(spacing: 12) {
+                if groupByTime {
+                    ForEach(TimeOfDay.allCases) { slot in
+                        let slotHabits = filteredHabits.filter { $0.timeOfDay == slot }
+                        if !slotHabits.isEmpty {
+                            HStack(spacing: 6) {
+                                Image(systemName: slot.icon)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(slot.label)
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
                             }
-                        )
+                            .padding(.top, 6)
+
+                            ForEach(slotHabits) { habit in
+                                habitRowLink(for: habit)
+                            }
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .contextMenu {
-                        Button {
-                            store.quickCheckIn(habit: habit)
-                        } label: {
-                            Label("Quick Check-In (+1)", systemImage: "checkmark.circle")
-                        }
-
-                        Button {
-                            quickLogTarget = QuickLogTarget(habit: habit, date: DateHelper.todayString)
-                        } label: {
-                            Label("Log Value / Add Note", systemImage: "square.and.pencil")
-                        }
-
-                        Button {
-                            store.toggleRestDay(habit: habit)
-                        } label: {
-                            Label("Toggle Rest Day", systemImage: "moon.zzz")
-                        }
-
-                        Button {
-                            store.resetDay(habit: habit)
-                        } label: {
-                            Label("Reset Today", systemImage: "arrow.uturn.backward")
-                        }
-
-                        Divider()
-
-                        Button {
-                            editingHabit = habit
-                        } label: {
-                            Label("Edit Habit", systemImage: "pencil")
-                        }
-
-                        Button {
-                            store.setArchived(habit, archived: true)
-                        } label: {
-                            Label("Archive Habit", systemImage: "archivebox")
-                        }
+                } else {
+                    ForEach(filteredHabits) { habit in
+                        habitRowLink(for: habit)
                     }
                 }
             }
@@ -378,6 +486,78 @@ struct HomeView: View {
         }
         .refreshable {
             await store.syncFromCloud()
+        }
+    }
+
+    @ViewBuilder
+    private func habitRowLink(for habit: Habit) -> some View {
+        NavigationLink {
+            HabitDetailView(habit: habit)
+        } label: {
+            HabitCardView(
+                habit: habit,
+                logsByDate: store.logsMap(for: habit.id),
+                streakText: store.streakLabel(for: habit),
+                targetDateString: selectedDateString,
+                isCompact: isCompactMode,
+                gridWeeks: store.settings.gridWeeks,
+                tileShape: store.settings.tileShape,
+                cardBackground: cardBackground,
+                onQuickCheckIn: {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    if habit.trackingType == .count {
+                        quickLogTarget = QuickLogTarget(habit: habit, date: selectedDateString)
+                    } else {
+                        store.quickCheckIn(habit: habit, date: selectedDateString)
+                    }
+                }
+            )
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button {
+                store.quickCheckIn(habit: habit, date: selectedDateString)
+            } label: {
+                Label("Quick Check-In (+1)", systemImage: "checkmark.circle")
+            }
+
+            Button {
+                quickLogTarget = QuickLogTarget(habit: habit, date: selectedDateString)
+            } label: {
+                Label("Log Value / Add Note", systemImage: "square.and.pencil")
+            }
+
+            Button {
+                timerHabit = habit
+            } label: {
+                Label("Start Focus Timer", systemImage: "timer")
+            }
+
+            Button {
+                store.toggleRestDay(habit: habit, date: selectedDateString)
+            } label: {
+                Label("Toggle Rest Day", systemImage: "moon.zzz")
+            }
+
+            Button {
+                store.resetDay(habit: habit, date: selectedDateString)
+            } label: {
+                Label("Reset Day", systemImage: "arrow.uturn.backward")
+            }
+
+            Divider()
+
+            Button {
+                editingHabit = habit
+            } label: {
+                Label("Edit Habit", systemImage: "pencil")
+            }
+
+            Button {
+                store.setArchived(habit, archived: true)
+            } label: {
+                Label("Archive Habit", systemImage: "archivebox")
+            }
         }
     }
 
@@ -407,10 +587,10 @@ struct HomeView: View {
             Image(systemName: showRemainingOnly ? "party.popper.fill" : "square.grid.3x3.fill.badge.plus")
                 .font(.system(size: 46))
                 .foregroundStyle(showRemainingOnly ? .green : .secondary)
-            Text(showRemainingOnly ? "Everything completed!" : "No habits here yet")
+            Text(showRemainingOnly ? "Everything completed!" : "No habits match")
                 .font(.headline)
             Text(showRemainingOnly
-                 ? "You've finished all remaining habits for today."
+                 ? "You've finished all remaining habits for \(selectedDateTitle.lowercased())."
                  : "Create a Build or Quit habit to start your GitHub-style streak grid.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -422,15 +602,24 @@ struct HomeView: View {
                 }
                 .buttonStyle(.bordered)
             } else {
-                Button {
-                    showingEditor = true
-                } label: {
-                    Label("New Habit", systemImage: "plus")
-                        .fontWeight(.semibold)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 10)
+                HStack(spacing: 12) {
+                    Button {
+                        showingEditor = true
+                    } label: {
+                        Label("New Habit", systemImage: "plus")
+                            .fontWeight(.semibold)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    if store.habits.isEmpty {
+                        Button("Load Demo") {
+                            store.loadDemoHabits()
+                        }
+                        .buttonStyle(.bordered)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
             }
             Spacer()
         }
@@ -461,30 +650,32 @@ struct HomeView: View {
 struct HabitCardView: View {
     let habit: Habit
     let logsByDate: [String: HabitLog]
-    let streak: Int
+    let streakText: String
+    var targetDateString: String = DateHelper.todayString
     var isCompact: Bool = false
+    var gridWeeks: Int = 20
     var tileShape: TileShape = .rounded
     var cardBackground: Color = Color(.secondarySystemGroupedBackground)
     let onQuickCheckIn: () -> Void
 
-    private var todayLog: HabitLog? {
-        logsByDate[DateHelper.todayString]
+    private var targetLog: HabitLog? {
+        logsByDate[targetDateString]
     }
 
-    private var todayEval: Habit.Evaluation {
-        habit.evaluate(log: todayLog)
+    private var targetEval: Habit.Evaluation {
+        habit.evaluate(log: targetLog)
     }
 
     private var progressLabel: String {
-        if todayEval.isRest { return "Rest day" }
-        let val = todayLog?.value ?? 0
+        if targetEval.isRest { return "Rest day" }
+        let val = targetLog?.value ?? 0
         if habit.mode == .quit && habit.trackingType == .yesNo {
-            if todayEval.isSuccess { return "Clean today" }
-            if todayEval.isSlip { return "Slipped today" }
+            if targetEval.isSuccess { return "Clean" }
+            if targetEval.isSlip { return "Slipped" }
             return "Tap to log"
         }
         if habit.trackingType == .yesNo {
-            return "\(Int(val))/\(Int(habit.effectiveTarget)) today"
+            return "\(Int(val))/\(Int(habit.effectiveTarget))"
         } else {
             let unitSuffix = habit.unit.isEmpty ? "" : " \(habit.unit)"
             return "\(formatNumber(val))/\(formatNumber(habit.dailyTarget))\(unitSuffix)"
@@ -517,7 +708,7 @@ struct HabitCardView: View {
                                 .foregroundStyle(.orange)
                                 .clipShape(Capsule())
                         }
-                        if !(todayLog?.note.isEmpty ?? true) {
+                        if !(targetLog?.note.isEmpty ?? true) {
                             Image(systemName: "note.text")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -533,9 +724,9 @@ struct HabitCardView: View {
                             .foregroundStyle(.secondary)
                         Text(progressLabel)
                             .font(.caption)
-                            .foregroundStyle(todayEval.isRest ? .cyan : .secondary)
-                        if streak > 0 {
-                            Text("• 🔥 \(streak)d")
+                            .foregroundStyle(targetEval.isRest ? .cyan : .secondary)
+                        if streakText != "0d" && streakText != "0w" {
+                            Text("• 🔥 \(streakText)")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(habit.color)
                         }
@@ -551,13 +742,18 @@ struct HabitCardView: View {
                         .frame(width: 40, height: 40)
                         .background(buttonBackground)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .symbolEffect(.bounce, value: todayLog?.value ?? 0)
+                        .symbolEffect(.bounce, value: targetLog?.value ?? 0)
                 }
                 .buttonStyle(.plain)
             }
 
             if !isCompact {
-                if !habit.description.isEmpty {
+                if !habit.stackingCue.isEmpty {
+                    Text("↳ \(habit.stackingCue)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(habit.color)
+                        .lineLimit(1)
+                } else if !habit.description.isEmpty {
                     Text(habit.description)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -568,7 +764,7 @@ struct HabitCardView: View {
                     ContributionGridView(
                         habit: habit,
                         logsByDate: logsByDate,
-                        weeks: 20,
+                        weeks: gridWeeks,
                         cellSize: 11,
                         spacing: 3,
                         tileShape: tileShape
@@ -582,23 +778,21 @@ struct HabitCardView: View {
     }
 
     private var buttonIconName: String {
-        if todayEval.isRest { return "moon.zzz.fill" }
-        if todayEval.isSlip { return "exclamationmark.triangle.fill" }
-        if todayEval.isSuccess { return "checkmark" }
+        if targetEval.isRest { return "moon.zzz.fill" }
+        if targetEval.isSlip { return "exclamationmark.triangle.fill" }
+        if targetEval.isSuccess { return "checkmark" }
         return habit.trackingType == .count ? "slider.horizontal.3" : "plus"
     }
 
     private var buttonForeground: Color {
-        if todayEval.isRest { return .white }
-        if todayEval.isSlip { return .white }
-        if todayEval.isSuccess { return .white }
+        if targetEval.isRest || targetEval.isSlip || targetEval.isSuccess { return .white }
         return habit.color
     }
 
     private var buttonBackground: Color {
-        if todayEval.isRest { return .cyan }
-        if todayEval.isSlip { return .red }
-        if todayEval.isSuccess { return habit.color }
+        if targetEval.isRest { return .cyan }
+        if targetEval.isSlip { return .red }
+        if targetEval.isSuccess { return habit.color }
         return habit.color.opacity(0.14)
     }
 

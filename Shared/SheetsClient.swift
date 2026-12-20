@@ -46,8 +46,32 @@ private struct IncrementAck: Decodable {
     let value: Double
 }
 
+private struct PingAck: Decodable {
+    let timestamp: String?
+}
+
 struct SheetsClient {
     let config: APIConfig
+
+    func ping() async throws -> String {
+        guard config.isValid,
+              var components = URLComponents(string: config.scriptURL.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            throw SheetsAPIError.invalidConfiguration
+        }
+        var items = components.queryItems ?? []
+        items.append(URLQueryItem(name: "action", value: "ping"))
+        items.append(URLQueryItem(name: "token", value: trimmedToken))
+        components.queryItems = items
+
+        guard let url = components.url else { throw SheetsAPIError.invalidConfiguration }
+        let (data, response) = try await URLSession.shared.data(from: url)
+        try validateHTTP(response, data: data)
+        let decoded = try JSONDecoder().decode(APIEnvelope<PingAck>.self, from: data)
+        guard decoded.ok else {
+            throw SheetsAPIError.serverError(decoded.error ?? "Ping failed.")
+        }
+        return decoded.data?.timestamp ?? "OK"
+    }
 
     func bootstrap() async throws -> BootstrapPayload {
         guard config.isValid,

@@ -15,6 +15,13 @@ struct HabitEditorView: View {
     @State private var unit: String = ""
     @State private var dailyTarget: Double = 1
     @State private var category: String = "Health"
+    @State private var timeOfDay: TimeOfDay = .anytime
+    @State private var stackingCue: String = ""
+    @State private var frequencyType: FrequencyType = .daily
+    @State private var weeklyTarget: Int = 3
+    @State private var costPerDay: Double = 0
+    @State private var hasQuitStartDate: Bool = false
+    @State private var quitStartDate: Date = Date()
     @State private var scheduledDays: Set<Int> = [1, 2, 3, 4, 5, 6, 7]
     @State private var reminderEnabled: Bool = false
     @State private var reminderTimeDate: Date = DateHelper.dateFromTimeString("09:00")
@@ -70,6 +77,14 @@ struct HabitEditorView: View {
                             Text(cat).tag(cat)
                         }
                     }
+
+                    Picker("Time of Day", selection: $timeOfDay) {
+                        ForEach(TimeOfDay.allCases) { slot in
+                            Label(slot.label, systemImage: slot.icon).tag(slot)
+                        }
+                    }
+
+                    TextField("Habit stacking cue (e.g. After morning coffee)", text: $stackingCue)
                 }
 
                 Section("Tracking") {
@@ -101,11 +116,41 @@ struct HabitEditorView: View {
                 }
 
                 Section {
-                    daySelector(selection: $scheduledDays)
+                    Picker("Frequency", selection: $frequencyType) {
+                        ForEach(FrequencyType.allCases) { f in
+                            Text(f.label).tag(f)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    if frequencyType == .daily {
+                        daySelector(selection: $scheduledDays)
+                    } else {
+                        Stepper("Target: \(weeklyTarget)x / week", value: $weeklyTarget, in: 1...7)
+                    }
                 } header: {
-                    Text("Scheduled Days")
+                    Text("Schedule & Goal Frequency")
                 } footer: {
-                    Text("Unselected days become automatic rest days and won't break your streak.")
+                    Text(frequencyType == .daily
+                         ? "Unselected days become automatic rest days and won't break your streak."
+                         : "Complete this habit \(weeklyTarget)x on any days each week to grow your weekly streak.")
+                }
+
+                if mode == .quit {
+                    Section("Quit Tracker Extras") {
+                        HStack {
+                            Text("Daily Savings ($)")
+                            Spacer()
+                            TextField("0", value: $costPerDay, format: .number)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 90)
+                        }
+                        Toggle("Set Quit Start Date", isOn: $hasQuitStartDate)
+                        if hasQuitStartDate {
+                            DatePicker("Started On", selection: $quitStartDate, displayedComponents: .date)
+                        }
+                    }
                 }
 
                 Section("Color") {
@@ -198,6 +243,8 @@ struct HabitEditorView: View {
         trackingType = tpl.trackingType
         unit = tpl.unit
         dailyTarget = tpl.dailyTarget
+        timeOfDay = tpl.timeOfDay
+        stackingCue = tpl.stackingCue
         if store.settings.categories.contains(tpl.category) {
             category = tpl.category
         }
@@ -214,7 +261,16 @@ struct HabitEditorView: View {
             unit = h.unit
             dailyTarget = h.dailyTarget
             category = h.category
+            timeOfDay = h.timeOfDay
+            stackingCue = h.stackingCue
             scheduledDays = Set(h.scheduledDays)
+            frequencyType = h.frequencyType
+            weeklyTarget = h.weeklyTarget
+            costPerDay = h.costPerDay
+            if !h.quitStartDate.isEmpty, let d = DateHelper.date(from: h.quitStartDate) {
+                hasQuitStartDate = true
+                quitStartDate = d
+            }
             reminderEnabled = h.reminderEnabled
             reminderTimeDate = DateHelper.dateFromTimeString(h.reminderTime)
             reminderDays = Set(h.reminderDays)
@@ -245,6 +301,12 @@ struct HabitEditorView: View {
             reminderTime: DateHelper.timeString(from: reminderTimeDate),
             reminderDays: reminderDays.sorted(),
             scheduledDays: scheduledDays.sorted(),
+            frequencyType: frequencyType,
+            weeklyTarget: weeklyTarget,
+            costPerDay: mode == .quit ? max(0, costPerDay) : 0,
+            quitStartDate: (mode == .quit && hasQuitStartDate) ? DateHelper.string(from: quitStartDate) : "",
+            timeOfDay: timeOfDay,
+            stackingCue: stackingCue.trimmingCharacters(in: .whitespacesAndNewlines),
             createdAt: existingHabit?.createdAt ?? ISO8601DateFormatter().string(from: Date())
         )
         store.saveHabit(habit)

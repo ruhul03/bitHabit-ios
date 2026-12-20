@@ -2,7 +2,8 @@ import SwiftUI
 
 @main
 struct HabitTrackerApp: App {
-    @StateObject private var store = HabitStore()
+    @UIApplicationDelegateAdaptor(BitHabitAppDelegate.self) private var appDelegate
+    @StateObject private var store = HabitStore.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -28,6 +29,7 @@ struct HabitTrackerApp: App {
                     .transition(.opacity)
                 }
             }
+            .tint(Color(hex: store.settings.accentColorHex))
             .preferredColorScheme(store.settings.theme.colorScheme)
             .task {
                 if store.settings.privacyLockEnabled && !store.isUnlocked {

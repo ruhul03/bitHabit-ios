@@ -31,6 +31,12 @@ const HABIT_HEADERS = [
   "reminder_time",
   "reminder_days",
   "scheduled_days",
+  "frequency_type",
+  "weekly_target",
+  "cost_per_day",
+  "quit_start_date",
+  "time_of_day",
+  "stacking_cue",
   "created_at"
 ];
 
@@ -58,7 +64,9 @@ function setupDatabase() {
   if (settingsSheet.getLastRow() < 2) {
     const defaults = [
       ["theme", "system"],
+      ["accent_color_hex", "#22C55E"],
       ["tile_shape", "rounded"],
+      ["grid_weeks", "20"],
       ["daily_checkin_enabled", "false"],
       ["daily_checkin_time", "21:00"],
       ["privacy_lock_enabled", "false"],
@@ -166,6 +174,12 @@ function getBootstrapData_() {
       reminderTime: String(r.reminder_time || "09:00"),
       reminderDays: parseJsonSafe_(r.reminder_days, [1, 2, 3, 4, 5, 6, 7]),
       scheduledDays: parseJsonSafe_(r.scheduled_days, [1, 2, 3, 4, 5, 6, 7]),
+      frequencyType: String(r.frequency_type || "daily"),
+      weeklyTarget: Number(r.weekly_target || 3),
+      costPerDay: Number(r.cost_per_day || 0),
+      quitStartDate: String(r.quit_start_date || ""),
+      timeOfDay: String(r.time_of_day || "anytime"),
+      stackingCue: String(r.stacking_cue || ""),
       createdAt: String(r.created_at || new Date().toISOString())
     };
   });
@@ -189,7 +203,9 @@ function getBootstrapData_() {
 
   const settings = {
     theme: String(settingsMap.theme || "system"),
+    accentColorHex: String(settingsMap.accent_color_hex || "#22C55E"),
     tileShape: String(settingsMap.tile_shape || "rounded"),
+    gridWeeks: Number(settingsMap.grid_weeks || 20),
     dailyCheckinEnabled: toBool_(settingsMap.daily_checkin_enabled),
     dailyCheckinTime: String(settingsMap.daily_checkin_time || "21:00"),
     privacyLockEnabled: toBool_(settingsMap.privacy_lock_enabled),
@@ -224,6 +240,12 @@ function upsertHabit_(habit) {
     reminder_time: String(habit.reminderTime || "09:00"),
     reminder_days: JSON.stringify(habit.reminderDays || [1, 2, 3, 4, 5, 6, 7]),
     scheduled_days: JSON.stringify(habit.scheduledDays || [1, 2, 3, 4, 5, 6, 7]),
+    frequency_type: String(habit.frequencyType || "daily"),
+    weekly_target: Number(habit.weeklyTarget || 3),
+    cost_per_day: Number(habit.costPerDay || 0),
+    quit_start_date: String(habit.quitStartDate || ""),
+    time_of_day: String(habit.timeOfDay || "anytime"),
+    stacking_cue: String(habit.stackingCue || ""),
     created_at: String(habit.createdAt || new Date().toISOString())
   };
 
@@ -363,7 +385,9 @@ function updateSettings_(settings) {
   const sheet = ensureSheet_(ss, SHEET_SETTINGS, SETTINGS_HEADERS);
   const kvPairs = {
     theme: String(settings.theme || "system"),
+    accent_color_hex: String(settings.accentColorHex || "#22C55E"),
     tile_shape: String(settings.tileShape || "rounded"),
+    grid_weeks: String(Number(settings.gridWeeks || 20)),
     daily_checkin_enabled: String(Boolean(settings.dailyCheckinEnabled)),
     daily_checkin_time: String(settings.dailyCheckinTime || "21:00"),
     privacy_lock_enabled: String(Boolean(settings.privacyLockEnabled)),

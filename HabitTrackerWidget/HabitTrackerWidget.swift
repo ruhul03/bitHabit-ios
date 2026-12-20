@@ -1,6 +1,9 @@
 import AppIntents
 import SwiftUI
 import WidgetKit
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
 
 // MARK: - Widget Configuration Intent (No App Groups Required)
 
@@ -211,7 +214,7 @@ private func resolvePalette(config: HabitWidgetConfigIntent, payload: BootstrapP
     }
 }
 
-// MARK: - Widget 1: Habit Grid Widget
+// MARK: - Widget 1: Habit Grid Widget (with Streak Badge)
 
 struct HabitGridWidgetView: View {
     let entry: HabitWidgetEntry
@@ -238,6 +241,7 @@ struct HabitGridWidgetView: View {
                 let logsMap = entry.logsMap(for: habit.id)
                 let weeks = family == .systemSmall ? 8 : 18
                 let todayLog = logsMap[DateHelper.todayString]
+                let streakLabel = StreakCalculator.streakLabel(for: habit, logsByDate: logsMap)
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
@@ -248,6 +252,11 @@ struct HabitGridWidgetView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(palette.primaryText)
                             .lineLimit(1)
+                        if streakLabel != "0d" && streakLabel != "0w" {
+                            Text("🔥\(streakLabel)")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(habit.color)
+                        }
                         Spacer()
 
                         Button(intent: QuickCheckInIntent(
@@ -352,7 +361,7 @@ struct HabitGridWidget: Widget {
             HabitGridWidgetView(entry: entry)
         }
         .configurationDisplayName("BitHabit Commit Grid")
-        .description("GitHub-style streak grid with quick check-in.")
+        .description("GitHub-style streak grid with streak badge & quick check-in.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -399,6 +408,10 @@ struct TodaySummaryWidgetView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .containerBackground(.clear, for: .widget)
+
+            case .accessoryInline:
+                Label("\(summary.done)/\(summary.total) habits", systemImage: "flame.fill")
+                    .containerBackground(.clear, for: .widget)
 
             default:
                 mediumChecklistView(palette: palette)
@@ -471,9 +484,148 @@ struct TodaySummaryWidget: Widget {
         }
         .configurationDisplayName("Today's Checklist & Lock Screen")
         .description("Home & Lock Screen progress tracker with quick check-ins.")
-        .supportedFamilies([.systemMedium, .accessoryCircular, .accessoryRectangular])
+        .supportedFamilies([.systemMedium, .accessoryCircular, .accessoryRectangular, .accessoryInline])
     }
 }
+
+// MARK: - Widget 3: Multi-Habit 7-Day Streak Matrix Widget
+
+struct MultiHabitMatrixView: View {
+    let entry: HabitWidgetEntry
+    @Environment(\.colorScheme) private var systemScheme
+
+    var body: some View {
+        let palette = resolvePalette(config: entry.config, payload: entry.payload, systemScheme: systemScheme)
+        let tileShape = entry.payload?.settings.tileShape ?? .rounded
+        let last7 = DateHelper.daysBack(7)
+
+        Group {
+            if let error = entry.errorMessage {
+                Text(error)
+                    .font(.caption2)
+                    .foregroundStyle(palette.secondaryText)
+                    .multilineTextAlignment(.center)
+                    .padding()
+            } else {
+                let topHabits = Array(entry.activeHabits.prefix(3))
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("7-Day Streak Matrix")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(palette.secondaryText)
+
+                    ForEach(topHabits) { habit in
+                        let map = entry.logsMap(for: habit.id)
+                        let streakLabel = StreakCalculator.streakLabel(for: habit, logsByDate: map)
+                        HStack(spacing: 6) {
+                            Image(systemName: habit.icon)
+                                .font(.caption2)
+                                .foregroundStyle(habit.color)
+                                .frame(width: 14)
+                            Text(habit.name)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(palette.primaryText)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            HStack(spacing: 4) {
+                                ForEach(last7, id: \.self) { day in
+                                    let eval = habit.evaluate(log: map[DateHelper.string(from: day)])
+                                    let fill: Color = {
+                                        if eval.isRest { return Color.cyan.opacity(0.45) }
+                                        if eval.isSlip { return Color.red.opacity(0.85) }
+                                        if eval.ratio <= 0 { return palette.emptyCell }
+                                        return habit.color.opacity(eval.ratio >= 1 ? 1.0 : 0.45)
+                                    }()
+                                    RoundedRectangle(cornerRadius: tileShape == .circle ? 7 : 3, style: .continuous)
+                                        .fill(fill)
+                                        .frame(width: 14, height: 14)
+                                }
+                            }
+
+                            Text("🔥\(streakLabel)")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(habit.color)
+                                .frame(width: 34, alignment: .trailing)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(12)
+            }
+        }
+        .containerBackground(for: .widget) {
+            palette.background
+        }
+    }
+}
+
+struct MultiHabitGridWidget: Widget {
+    let kind = "MultiHabitGridWidget"
+
+    var body: some WidgetConfiguration {
+        AppIntentConfiguration(kind: kind, intent: HabitWidgetConfigIntent.self, provider: HabitTimelineProvider()) { entry in
+            MultiHabitMatrixView(entry: entry)
+        }
+        .configurationDisplayName("Multi-Habit Streak Matrix")
+        .description("Side-by-side 7-day history and streaks for your top 3 habits.")
+        .supportedFamilies([.systemMedium])
+    }
+}
+
+// MARK: - Live Activity (Focus Timer)
+
+#if canImport(ActivityKit)
+struct FocusLiveActivityWidget: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: BitHabitFocusAttributes.self) { context in
+            HStack(spacing: 12) {
+                Image(systemName: context.attributes.habitIcon)
+                    .font(.title2)
+                    .foregroundStyle(Color(hex: context.attributes.colorHex))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(context.attributes.habitName)
+                        .font(.headline)
+                    Text(context.state.isPaused ? "Paused" : "Focus session active")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if !context.state.isPaused {
+                    Text(timerInterval: Date()...context.state.endDate, countsDown: true)
+                        .font(.title3.weight(.bold).monospacedDigit())
+                        .foregroundStyle(Color(hex: context.attributes.colorHex))
+                }
+            }
+            .padding()
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    Label(context.attributes.habitName, systemImage: context.attributes.habitIcon)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color(hex: context.attributes.colorHex))
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    if !context.state.isPaused {
+                        Text(timerInterval: Date()...context.state.endDate, countsDown: true)
+                            .font(.caption.weight(.bold).monospacedDigit())
+                    }
+                }
+            } compactLeading: {
+                Image(systemName: context.attributes.habitIcon)
+                    .foregroundStyle(Color(hex: context.attributes.colorHex))
+            } compactTrailing: {
+                if !context.state.isPaused {
+                    Text(timerInterval: Date()...context.state.endDate, countsDown: true)
+                        .font(.caption2.monospacedDigit())
+                }
+            } minimal: {
+                Image(systemName: context.attributes.habitIcon)
+                    .foregroundStyle(Color(hex: context.attributes.colorHex))
+            }
+        }
+    }
+}
+#endif
 
 // MARK: - Widget Bundle
 
@@ -482,5 +634,9 @@ struct HabitTrackerWidgetBundle: WidgetBundle {
     var body: some Widget {
         HabitGridWidget()
         TodaySummaryWidget()
+        MultiHabitGridWidget()
+        #if canImport(ActivityKit)
+        FocusLiveActivityWidget()
+        #endif
     }
 }

@@ -41,8 +41,30 @@ struct WeekdayStat: Identifiable {
     let successes: Int
 }
 
+struct HabitCorrelation: Identifiable {
+    let id = UUID()
+    let sourceName: String
+    let targetName: String
+    let liftPercent: Int
+}
+
+struct WeeklyDeltaSummary {
+    let thisWeekPct: Int
+    let lastWeekPct: Int
+    let delta: Int
+    let bestHabit: Habit?
+    let needsAttention: Habit?
+}
+
+struct DailyVolumePoint: Identifiable {
+    let id = UUID()
+    let date: Date
+    let value: Double
+}
+
 @MainActor
 final class HabitStore: ObservableObject {
+    static let shared = HabitStore()
     @Published var habits: [Habit] = []
     @Published var logs: [HabitLog] = []
     @Published var settings: AppSettings = AppSettings()
@@ -88,11 +110,15 @@ final class HabitStore: ObservableObject {
     }
 
     var todayProgress: (done: Int, total: Int) {
-        let today = Date()
-        let scheduled = activeHabits.filter { $0.isScheduled(on: today) }
+        progress(for: Date())
+    }
+
+    func progress(for date: Date) -> (done: Int, total: Int) {
+        let key = DateHelper.string(from: date)
+        let scheduled = activeHabits.filter { $0.isScheduled(on: date) }
         let targetList = scheduled.isEmpty ? activeHabits : scheduled
         let doneCount = targetList.filter { habit in
-            let l = log(habitId: habit.id, date: DateHelper.todayString)
+            let l = log(habitId: habit.id, date: key)
             return habit.evaluate(log: l).isSuccess
         }.count
         return (doneCount, targetList.count)
@@ -112,36 +138,12 @@ final class HabitStore: ObservableObject {
 
     // MARK: - Streak & Analytics Engine
 
+    func streakLabel(for habit: Habit) -> String {
+        StreakCalculator.streakLabel(for: habit, logsByDate: logsMap(for: habit.id))
+    }
+
     func currentStreak(for habit: Habit) -> Int {
-        let map = logsMap(for: habit.id)
-        let cal = Calendar.current
-        var streak = 0
-        var day = cal.startOfDay(for: Date())
-
-        let todayKey = DateHelper.string(from: day)
-        let todayEval = habit.evaluate(log: map[todayKey])
-        if !todayEval.isSuccess {
-            guard let yesterday = cal.date(byAdding: .day, value: -1, to: day) else { return 0 }
-            day = yesterday
-        }
-
-        // Look back up to 5 years safely
-        for _ in 0..<1825 {
-            let key = DateHelper.string(from: day)
-            let log = map[key]
-            let eval = habit.evaluate(log: log)
-
-            if eval.isSuccess {
-                streak += 1
-            } else if eval.isRest || !habit.isScheduled(on: day) {
-                // Rest day or unscheduled day preserves streak without adding or breaking
-            } else {
-                break
-            }
-            guard let prev = cal.date(byAdding: .day, value: -1, to: day) else { break }
-            day = prev
-        }
-        return streak
+        StreakCalculator.currentStreak(for: habit, logsByDate: logsMap(for: habit.id))
     }
 
     func longestStreak(for habit: Habit) -> Int {
@@ -224,6 +226,174 @@ final class HabitStore: ObservableObject {
             let rate = eligible > 0 ? (Double(successes) / Double(eligible)) * 100.0 : 0
             return WeekdayStat(id: wd, label: labels[wd - 1], rate: rate, successes: successes)
         }
+    }
+
+    func habitCorrelations() -> [HabitCorrelation] {
+        let active = activeHabits
+        guard active.count >= 2 else { return [] }
+        let dates = DateHelper.daysBack(60)
+        var results: [HabitCorrelation] = []
+
+        for i in 0..<active.count {
+            for j in 0..<active.count where i != j {
+                let src = active[i]
+                let tgt = active[j]
+                let srcMap = logsMap(for: src.id)
+                let tgtMap = logsMap(for: tgt.id)
+
+                var whenSrcDoneTotal = 0, whenSrcDoneHit = 0
+                var whenSrcMissTotal = 0, whenSrcMissHit = 0
+
+                for d in dates {
+                    let key = DateHelper.string(from: d)
+                    let srcDone = src.evaluate(log: srcMap[key]).isSuccess
+                    let tgtDone = tgt.evaluate(log: tgtMap[key]).isSuccess
+                    if srcDone {
+                        whenSrcDoneTotal += 1
+                        if tgtDone { whenSrcDoneHit += 1 }
+                    } else {
+                        whenSrcMissTotal += 1
+                        if tgtDone { whenSrcMissHit += 1 }
+                    }
+                }
+
+                guard whenSrcDoneTotal >= 5, whenSrcMissTotal >= 5 else { continue }
+                let rateWith = Double(whenSrcDoneHit) / Double(whenSrcDoneTotal)
+                let rateWithout = Double(whenSrcMissHit) / Double(whenSrcMissTotal)
+                let lift = Int(((rateWith - rateWithout) * 100.0).rounded())
+                if lift >= 20 {
+                    results.append(HabitCorrelation(sourceName: src.name, targetName: tgt.name, liftPercent: lift))
+                }
+            }
+        }
+        return Array(results.sorted { $0.liftPercent > $1.liftPercent }.prefix(3))
+    }
+
+    func dailyVolumeSeries(for habit: Habit, days: Int = 30) -> [DailyVolumePoint] {
+        let map = logsMap(for: habit.id)
+        return DateHelper.daysBack(days).map { d in
+            let val = max(0, map[DateHelper.string(from: d)]?.value ?? 0)
+            return DailyVolumePoint(date: d, value: val)
+        }
+    }
+
+    func weeklyDeltaStats() -> WeeklyDeltaSummary {
+        let active = activeHabits
+        guard !active.isEmpty else {
+            return WeeklyDeltaSummary(thisWeekPct: 0, lastWeekPct: 0, delta: 0, bestHabit: nil, needsAttention: nil)
+        }
+
+        let last14 = DateHelper.daysBack(14)
+        let prev7 = Array(last14.prefix(7))
+        let curr7 = Array(last14.suffix(7))
+
+        func avgRate(over dates: [Date]) -> Int {
+            var eligible = 0, hits = 0
+            for d in dates {
+                let key = DateHelper.string(from: d)
+                for h in active {
+                    let eval = h.evaluate(log: log(habitId: h.id, date: key))
+                    if eval.isRest || !h.isScheduled(on: d) { continue }
+                    eligible += 1
+                    if eval.isSuccess { hits += 1 }
+                }
+            }
+            return eligible > 0 ? Int(((Double(hits) / Double(eligible)) * 100.0).rounded()) : 0
+        }
+
+        let thisWeek = avgRate(over: curr7)
+        let lastWeek = avgRate(over: prev7)
+
+        let sortedByRate = active.sorted { completionRate(for: $0, days: 7) > completionRate(for: $1, days: 7) }
+        let best = sortedByRate.first
+        let worst = sortedByRate.count > 1 ? sortedByRate.last : nil
+
+        return WeeklyDeltaSummary(
+            thisWeekPct: thisWeek,
+            lastWeekPct: lastWeek,
+            delta: thisWeek - lastWeek,
+            bestHabit: best,
+            needsAttention: worst
+        )
+    }
+
+    func dailyBreakdown(for date: Date) -> [(habit: Habit, eval: Habit.Evaluation, log: HabitLog?)] {
+        let key = DateHelper.string(from: date)
+        return activeHabits.map { h in
+            let l = log(habitId: h.id, date: key)
+            return (h, h.evaluate(log: l), l)
+        }
+    }
+
+    func restoreFromJSONData(_ data: Data) throws {
+        let snapshot = try JSONDecoder().decode(LocalStoreSnapshot.self, from: data)
+        self.habits = snapshot.habits.sorted { $0.sortOrder < $1.sortOrder }
+        self.logs = snapshot.logs
+        self.settings = snapshot.settings
+        saveCache()
+
+        enqueueAndFlush(.updateSettings(id: UUID(), settings: snapshot.settings))
+        for h in snapshot.habits {
+            enqueueAndFlush(.upsertHabit(id: UUID(), habit: h))
+        }
+        for l in snapshot.logs {
+            enqueueAndFlush(.upsertLog(id: UUID(), log: l))
+        }
+        Task { await rescheduleAllNotifications() }
+    }
+
+    func masterDailyRatio(on date: Date) -> Double {
+        let active = activeHabits
+        guard !active.isEmpty else { return 0 }
+        let key = DateHelper.string(from: date)
+        var eligible = 0
+        var done = 0
+        for h in active {
+            let eval = h.evaluate(log: log(habitId: h.id, date: key))
+            if eval.isRest || !h.isScheduled(on: date) { continue }
+            eligible += 1
+            if eval.isSuccess { done += 1 }
+        }
+        guard eligible > 0 else { return 0 }
+        return Double(done) / Double(eligible)
+    }
+
+    func loadDemoHabits() {
+        guard habits.isEmpty else { return }
+        let presets = Array(HabitTemplate.presets.prefix(4))
+        for (idx, tpl) in presets.enumerated() {
+            let habit = Habit(
+                name: tpl.name,
+                description: tpl.description,
+                icon: tpl.icon,
+                colorHex: tpl.colorHex,
+                mode: tpl.mode,
+                trackingType: tpl.trackingType,
+                unit: tpl.unit,
+                dailyTarget: tpl.dailyTarget,
+                category: tpl.category,
+                sortOrder: idx,
+                timeOfDay: tpl.timeOfDay,
+                stackingCue: tpl.stackingCue
+            )
+            habits.append(habit)
+            enqueueAndFlush(.upsertHabit(id: UUID(), habit: habit))
+
+            for offset in 1...21 {
+                if let d = Calendar.current.date(byAdding: .day, value: -offset, to: Date()),
+                   (offset + idx) % 4 != 0 {
+                    let log = HabitLog(
+                        habitId: habit.id,
+                        date: DateHelper.string(from: d),
+                        value: habit.dailyTarget,
+                        note: offset == 1 ? "Strong finish!" : ""
+                    )
+                    logs.append(log)
+                    enqueueAndFlush(.upsertLog(id: UUID(), log: log))
+                }
+            }
+        }
+        saveCache()
     }
 
     // MARK: - Persistence & Offline Queue
@@ -605,6 +775,8 @@ final class HabitStore: ObservableObject {
             content.title = habit.name
             content.body = habit.description.isEmpty ? "Time for your habit check-in!" : habit.description
             content.sound = .default
+            content.categoryIdentifier = NotificationID.habitReminderCategory
+            content.userInfo = ["habitId": habit.id, "habitName": habit.name]
 
             let id = "habit_\(habit.id)_\(weekday)"
             let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)

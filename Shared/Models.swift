@@ -1,5 +1,8 @@
 import Foundation
 import SwiftUI
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
 
 enum HabitMode: String, Codable, CaseIterable, Identifiable {
     case build
@@ -25,6 +28,47 @@ enum TrackingType: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .yesNo: return "Yes / No (Repetitions)"
         case .count: return "Count / Amount"
+        }
+    }
+}
+
+enum FrequencyType: String, Codable, CaseIterable, Identifiable {
+    case daily
+    case weekly
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .daily: return "Daily / Specific Days"
+        case .weekly: return "X Times / Week"
+        }
+    }
+}
+
+enum TimeOfDay: String, Codable, CaseIterable, Identifiable {
+    case anytime
+    case morning
+    case afternoon
+    case evening
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .anytime: return "Anytime"
+        case .morning: return "Morning"
+        case .afternoon: return "Afternoon"
+        case .evening: return "Evening"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .anytime: return "clock"
+        case .morning: return "sunrise.fill"
+        case .afternoon: return "sun.max.fill"
+        case .evening: return "moon.stars.fill"
         }
     }
 }
@@ -87,7 +131,13 @@ struct Habit: Identifiable, Codable, Hashable {
     var reminderEnabled: Bool
     var reminderTime: String // "HH:mm"
     var reminderDays: [Int]  // 1 = Sun ... 7 = Sat
-    var scheduledDays: [Int] // 1 = Sun ... 7 = Sat (unscheduled days are rest days)
+    var scheduledDays: [Int] // 1 = Sun ... 7 = Sat
+    var frequencyType: FrequencyType
+    var weeklyTarget: Int
+    var costPerDay: Double
+    var quitStartDate: String // "yyyy-MM-dd" optional
+    var timeOfDay: TimeOfDay
+    var stackingCue: String
     var createdAt: String
 
     init(
@@ -107,6 +157,12 @@ struct Habit: Identifiable, Codable, Hashable {
         reminderTime: String = "09:00",
         reminderDays: [Int] = [1, 2, 3, 4, 5, 6, 7],
         scheduledDays: [Int] = [1, 2, 3, 4, 5, 6, 7],
+        frequencyType: FrequencyType = .daily,
+        weeklyTarget: Int = 3,
+        costPerDay: Double = 0,
+        quitStartDate: String = "",
+        timeOfDay: TimeOfDay = .anytime,
+        stackingCue: String = "",
         createdAt: String = ISO8601DateFormatter().string(from: Date())
     ) {
         self.id = id
@@ -125,6 +181,12 @@ struct Habit: Identifiable, Codable, Hashable {
         self.reminderTime = reminderTime
         self.reminderDays = reminderDays
         self.scheduledDays = scheduledDays.isEmpty ? [1, 2, 3, 4, 5, 6, 7] : scheduledDays
+        self.frequencyType = frequencyType
+        self.weeklyTarget = min(7, max(1, weeklyTarget))
+        self.costPerDay = max(0, costPerDay)
+        self.quitStartDate = quitStartDate
+        self.timeOfDay = timeOfDay
+        self.stackingCue = stackingCue
         self.createdAt = createdAt
     }
 
@@ -147,6 +209,12 @@ struct Habit: Identifiable, Codable, Hashable {
         reminderDays = try c.decodeIfPresent([Int].self, forKey: .reminderDays) ?? [1, 2, 3, 4, 5, 6, 7]
         let decodedScheduled = try c.decodeIfPresent([Int].self, forKey: .scheduledDays) ?? [1, 2, 3, 4, 5, 6, 7]
         scheduledDays = decodedScheduled.isEmpty ? [1, 2, 3, 4, 5, 6, 7] : decodedScheduled
+        frequencyType = try c.decodeIfPresent(FrequencyType.self, forKey: .frequencyType) ?? .daily
+        weeklyTarget = min(7, max(1, try c.decodeIfPresent(Int.self, forKey: .weeklyTarget) ?? 3))
+        costPerDay = max(0, try c.decodeIfPresent(Double.self, forKey: .costPerDay) ?? 0)
+        quitStartDate = try c.decodeIfPresent(String.self, forKey: .quitStartDate) ?? ""
+        timeOfDay = try c.decodeIfPresent(TimeOfDay.self, forKey: .timeOfDay) ?? .anytime
+        stackingCue = try c.decodeIfPresent(String.self, forKey: .stackingCue) ?? ""
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ISO8601DateFormatter().string(from: Date())
     }
 
@@ -159,6 +227,7 @@ struct Habit: Identifiable, Codable, Hashable {
     }
 
     func isScheduled(on date: Date) -> Bool {
+        if frequencyType == .weekly { return true }
         let weekday = Calendar.current.component(.weekday, from: date)
         return scheduledDays.isEmpty || scheduledDays.contains(weekday)
     }
@@ -242,7 +311,9 @@ struct HabitLog: Identifiable, Codable, Hashable {
 
 struct AppSettings: Codable, Equatable {
     var theme: AppTheme = .system
+    var accentColorHex: String = "#22C55E"
     var tileShape: TileShape = .rounded
+    var gridWeeks: Int = 20
     var dailyCheckinEnabled: Bool = false
     var dailyCheckinTime: String = "21:00"
     var privacyLockEnabled: Bool = false
@@ -250,14 +321,18 @@ struct AppSettings: Codable, Equatable {
 
     init(
         theme: AppTheme = .system,
+        accentColorHex: String = "#22C55E",
         tileShape: TileShape = .rounded,
+        gridWeeks: Int = 20,
         dailyCheckinEnabled: Bool = false,
         dailyCheckinTime: String = "21:00",
         privacyLockEnabled: Bool = false,
         categories: [String] = ["Health", "Fitness", "Study", "Mindfulness", "Productivity", "Quit"]
     ) {
         self.theme = theme
+        self.accentColorHex = accentColorHex
         self.tileShape = tileShape
+        self.gridWeeks = gridWeeks
         self.dailyCheckinEnabled = dailyCheckinEnabled
         self.dailyCheckinTime = dailyCheckinTime
         self.privacyLockEnabled = privacyLockEnabled
@@ -267,7 +342,9 @@ struct AppSettings: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         theme = try c.decodeIfPresent(AppTheme.self, forKey: .theme) ?? .system
+        accentColorHex = try c.decodeIfPresent(String.self, forKey: .accentColorHex) ?? "#22C55E"
         tileShape = try c.decodeIfPresent(TileShape.self, forKey: .tileShape) ?? .rounded
+        gridWeeks = try c.decodeIfPresent(Int.self, forKey: .gridWeeks) ?? 20
         dailyCheckinEnabled = try c.decodeIfPresent(Bool.self, forKey: .dailyCheckinEnabled) ?? false
         dailyCheckinTime = try c.decodeIfPresent(String.self, forKey: .dailyCheckinTime) ?? "21:00"
         privacyLockEnabled = try c.decodeIfPresent(Bool.self, forKey: .privacyLockEnabled) ?? false
@@ -299,14 +376,149 @@ struct HabitTemplate: Identifiable {
     let unit: String
     let dailyTarget: Double
     let category: String
+    let timeOfDay: TimeOfDay
+    let stackingCue: String
 
     static let presets: [HabitTemplate] = [
-        HabitTemplate(name: "Drink Water", description: "Stay hydrated", icon: "drop.fill", colorHex: "#06B6D4", mode: .build, trackingType: .count, unit: "glasses", dailyTarget: 8, category: "Health"),
-        HabitTemplate(name: "Read", description: "Daily reading habit", icon: "book.fill", colorHex: "#6366F1", mode: .build, trackingType: .count, unit: "pages", dailyTarget: 20, category: "Study"),
-        HabitTemplate(name: "Run / Walk", description: "Move your body", icon: "figure.run", colorHex: "#22C55E", mode: .build, trackingType: .count, unit: "km", dailyTarget: 5, category: "Fitness"),
-        HabitTemplate(name: "Meditate", description: "Mindful breathing", icon: "brain.head.profile", colorHex: "#8B5CF6", mode: .build, trackingType: .count, unit: "minutes", dailyTarget: 10, category: "Mindfulness"),
-        HabitTemplate(name: "No Sugar", description: "Avoid added sugar", icon: "nosign", colorHex: "#F97316", mode: .quit, trackingType: .yesNo, unit: "", dailyTarget: 1, category: "Quit")
+        HabitTemplate(name: "Drink Water", description: "Stay hydrated", icon: "drop.fill", colorHex: "#06B6D4", mode: .build, trackingType: .count, unit: "glasses", dailyTarget: 8, category: "Health", timeOfDay: .morning, stackingCue: "After waking up"),
+        HabitTemplate(name: "Read", description: "Daily reading habit", icon: "book.fill", colorHex: "#6366F1", mode: .build, trackingType: .count, unit: "pages", dailyTarget: 20, category: "Study", timeOfDay: .evening, stackingCue: "Before going to sleep"),
+        HabitTemplate(name: "Run / Walk", description: "Move your body", icon: "figure.run", colorHex: "#22C55E", mode: .build, trackingType: .count, unit: "km", dailyTarget: 5, category: "Fitness", timeOfDay: .morning, stackingCue: "After putting on sneakers"),
+        HabitTemplate(name: "Meditate", description: "Mindful breathing", icon: "brain.head.profile", colorHex: "#8B5CF6", mode: .build, trackingType: .count, unit: "minutes", dailyTarget: 10, category: "Mindfulness", timeOfDay: .morning, stackingCue: "After morning coffee"),
+        HabitTemplate(name: "No Sugar", description: "Avoid added sugar", icon: "nosign", colorHex: "#F97316", mode: .quit, trackingType: .yesNo, unit: "", dailyTarget: 1, category: "Quit", timeOfDay: .anytime, stackingCue: "Swap sweets for fruit")
     ]
+}
+
+#if canImport(ActivityKit)
+struct BitHabitFocusAttributes: ActivityAttributes {
+    public struct ContentState: Codable, Hashable {
+        var endDate: Date
+        var isPaused: Bool
+        var elapsedSeconds: Int
+    }
+
+    var habitName: String
+    var habitIcon: String
+    var colorHex: String
+}
+#endif
+
+enum StreakCalculator {
+    static func currentStreak(for habit: Habit, logsByDate: [String: HabitLog]) -> Int {
+        if habit.frequencyType == .weekly {
+            return currentWeeklyStreak(for: habit, logsByDate: logsByDate)
+        }
+        return currentDailyStreak(for: habit, logsByDate: logsByDate)
+    }
+
+    static func streakLabel(for habit: Habit, logsByDate: [String: HabitLog]) -> String {
+        let val = currentStreak(for: habit, logsByDate: logsByDate)
+        return habit.frequencyType == .weekly ? "\(val)w" : "\(val)d"
+    }
+
+    private static func currentDailyStreak(for habit: Habit, logsByDate: [String: HabitLog]) -> Int {
+        let cal = Calendar.current
+        var streak = 0
+        var day = cal.startOfDay(for: Date())
+
+        let todayKey = DateHelper.string(from: day)
+        let todayEval = habit.evaluate(log: logsByDate[todayKey])
+        if !todayEval.isSuccess {
+            guard let yesterday = cal.date(byAdding: .day, value: -1, to: day) else { return 0 }
+            day = yesterday
+        }
+
+        for _ in 0..<1825 {
+            let key = DateHelper.string(from: day)
+            let eval = habit.evaluate(log: logsByDate[key])
+            if eval.isSuccess {
+                streak += 1
+            } else if eval.isRest || !habit.isScheduled(on: day) {
+                // Preserve streak
+            } else {
+                break
+            }
+            guard let prev = cal.date(byAdding: .day, value: -1, to: day) else { break }
+            day = prev
+        }
+        return streak
+    }
+
+    private static func currentWeeklyStreak(for habit: Habit, logsByDate: [String: HabitLog]) -> Int {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        guard var weekStart = cal.date(from: cal.dateComponents([.yearForWeekOfYear, .weekOfYear], from: today)) else {
+            return 0
+        }
+
+        let thisWeekSuccesses = weekSuccesses(for: habit, weekStart: weekStart, logsByDate: logsByDate, cal: cal)
+        var streak = 0
+
+        if thisWeekSuccesses >= habit.weeklyTarget {
+            streak += 1
+        }
+
+        guard let prev = cal.date(byAdding: .weekOfYear, value: -1, to: weekStart) else { return streak }
+        weekStart = prev
+
+        for _ in 0..<260 {
+            let hits = weekSuccesses(for: habit, weekStart: weekStart, logsByDate: logsByDate, cal: cal)
+            if hits >= habit.weeklyTarget {
+                streak += 1
+                guard let earlier = cal.date(byAdding: .weekOfYear, value: -1, to: weekStart) else { break }
+                weekStart = earlier
+            } else {
+                break
+            }
+        }
+        return streak
+    }
+
+    static func weekSuccesses(for habit: Habit, weekStart: Date, logsByDate: [String: HabitLog], cal: Calendar = .current) -> Int {
+        var hits = 0
+        for offset in 0..<7 {
+            if let d = cal.date(byAdding: .day, value: offset, to: weekStart) {
+                if habit.evaluate(log: logsByDate[DateHelper.string(from: d)]).isSuccess {
+                    hits += 1
+                }
+            }
+        }
+        return hits
+    }
+
+    static func achievedMilestones(for streak: Int) -> [Int] {
+        [7, 21, 30, 100, 365].filter { streak >= $0 }
+    }
+
+    static func quitStats(for habit: Habit, logsByDate: [String: HabitLog]) -> (days: Int, hours: Int, saved: Double)? {
+        guard habit.mode == .quit else { return nil }
+        let cal = Calendar.current
+        let now = Date()
+
+        // Find last slip date if any
+        let lastSlipDate = logsByDate.values
+            .filter { habit.evaluate(log: $0).isSlip }
+            .compactMap { DateHelper.date(from: $0.date) }
+            .max()
+
+        let start: Date
+        if let lastSlipDate {
+            start = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: lastSlipDate)) ?? now
+        } else if !habit.quitStartDate.isEmpty, let explicit = DateHelper.date(from: habit.quitStartDate) {
+            start = cal.startOfDay(for: explicit)
+        } else {
+            let cleanDays = currentDailyStreak(for: habit, logsByDate: logsByDate)
+            let secs = TimeInterval(cleanDays * 86400)
+            let hours = (cleanDays * 24) % 24
+            return (cleanDays, hours, Double(cleanDays) * habit.costPerDay)
+        }
+
+        let interval = max(0, now.timeIntervalSince(start))
+        let totalHours = Int(interval / 3600)
+        let days = totalHours / 24
+        let remHours = totalHours % 24
+        let saved = Double(days) * habit.costPerDay
+        return (days, remHours, saved)
+    }
 }
 
 enum DateHelper {
@@ -382,6 +594,15 @@ enum HabitPalette {
         "#22C55E", "#10B981", "#06B6D4", "#3B82F6",
         "#6366F1", "#8B5CF6", "#EC4899", "#EF4444",
         "#F97316", "#F59E0B", "#84CC16", "#64748B"
+    ]
+
+    static let appAccentOptions: [(name: String, hex: String)] = [
+        ("Emerald", "#22C55E"),
+        ("Cyan", "#06B6D4"),
+        ("Indigo", "#6366F1"),
+        ("Orange", "#F97316"),
+        ("Pink", "#EC4899"),
+        ("Blue", "#3B82F6")
     ]
 
     static let sfSymbols: [String] = [

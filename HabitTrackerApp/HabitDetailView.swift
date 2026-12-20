@@ -5,6 +5,11 @@ private struct SelectedDateItem: Identifiable {
     let id: String // "yyyy-MM-dd"
 }
 
+private struct ShareFileItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 struct HabitDetailView: View {
     @EnvironmentObject private var store: HabitStore
     @Environment(\.dismiss) private var dismiss
@@ -14,7 +19,9 @@ struct HabitDetailView: View {
     @State private var displayedMonth: Date = Date()
     @State private var selectedDateItem: SelectedDateItem?
     @State private var showingEditor: Bool = false
+    @State private var showingTimer: Bool = false
     @State private var confirmingDelete: Bool = false
+    @State private var shareFileItem: ShareFileItem?
 
     private var currentHabit: Habit {
         store.habits.first(where: { $0.id == habit.id }) ?? habit
@@ -42,6 +49,7 @@ struct HabitDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerCard
+                quitSavingsCard
                 metricsGrid
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -69,6 +77,9 @@ struct HabitDetailView: View {
                 .background(cardBackground)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
+                if currentHabit.trackingType == .count {
+                    volumeTrendChartCard
+                }
                 weekdayChartCard
 
                 MonthlyCalendarCard(
@@ -98,6 +109,12 @@ struct HabitDetailView: View {
                     }
 
                     Button {
+                        exportSharePoster()
+                    } label: {
+                        Label("Share Streak Card", systemImage: "square.and.arrow.up")
+                    }
+
+                    Button {
                         store.setArchived(currentHabit, archived: !currentHabit.isArchived)
                         dismiss()
                     } label: {
@@ -122,8 +139,14 @@ struct HabitDetailView: View {
         .sheet(isPresented: $showingEditor) {
             HabitEditorView(existingHabit: currentHabit)
         }
+        .sheet(isPresented: $showingTimer) {
+            FocusTimerView(habit: currentHabit)
+        }
         .sheet(item: $selectedDateItem) { item in
             DayLogEditorSheet(habit: currentHabit, dateString: item.id)
+        }
+        .sheet(item: $shareFileItem) { item in
+            ShareSheet(items: [item.url])
         }
         .alert("Delete Habit?", isPresented: $confirmingDelete) {
             Button("Delete", role: .destructive) {
@@ -163,14 +186,42 @@ struct HabitDetailView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-                Button {
-                    selectedDateItem = SelectedDateItem(id: DateHelper.todayString)
-                } label: {
-                    Label("Log Today", systemImage: "plus.circle.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(currentHabit.color)
+                HStack(spacing: 16) {
+                    Button {
+                        selectedDateItem = SelectedDateItem(id: DateHelper.todayString)
+                    } label: {
+                        Label("Log Today", systemImage: "plus.circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(currentHabit.color)
+                    }
+
+                    Button {
+                        showingTimer = true
+                    } label: {
+                        Label("Focus Timer", systemImage: "timer")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(currentHabit.color)
+                    }
                 }
                 .padding(.top, 2)
+
+                let milestones = StreakCalculator.achievedMilestones(
+                    for: max(store.currentStreak(for: currentHabit), store.longestStreak(for: currentHabit))
+                )
+                if !milestones.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(milestones, id: \.self) { m in
+                            Text("🏅 \(m)d")
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(currentHabit.color.opacity(0.16))
+                                .foregroundStyle(currentHabit.color)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    .padding(.top, 2)
+                }
             }
             Spacer()
         }
@@ -179,8 +230,94 @@ struct HabitDetailView: View {
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
+    @ViewBuilder
+    private var quitSavingsCard: some View {
+        if let qs = StreakCalculator.quitStats(for: currentHabit, logsByDate: logsByDate) {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Clean Time")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("\(qs.days)d \(qs.hours)h")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(currentHabit.color)
+                }
+                if currentHabit.costPerDay > 0 {
+                    Divider().frame(height: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Money Saved")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(String(format: "$%.2f", qs.saved))
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(.green)
+                    }
+                }
+                Spacer()
+                Image(systemName: "shield.checkered")
+                    .font(.title2)
+                    .foregroundStyle(currentHabit.color.opacity(0.8))
+            }
+            .padding(14)
+            .background(cardBackground)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+    }
+
+    private var volumeTrendChartCard: some View {
+        let series = store.dailyVolumeSeries(for: currentHabit, days: 30)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("30-Day Progress Trend (\(currentHabit.unit.isEmpty ? "Count" : currentHabit.unit))")
+                .font(.headline)
+            Chart {
+                ForEach(series) { pt in
+                    AreaMark(
+                        x: .value("Date", pt.date, unit: .day),
+                        y: .value("Amount", pt.value)
+                    )
+                    .foregroundStyle(currentHabit.color.opacity(0.22).gradient)
+
+                    LineMark(
+                        x: .value("Date", pt.date, unit: .day),
+                        y: .value("Amount", pt.value)
+                    )
+                    .foregroundStyle(currentHabit.color)
+                    .interpolationMethod(.catmullRom)
+                }
+                RuleMark(y: .value("Target", currentHabit.dailyTarget))
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(height: 150)
+        }
+        .padding(14)
+        .background(cardBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    @MainActor
+    private func exportSharePoster() {
+        let streakStr = store.streakLabel(for: currentHabit)
+        let rate30 = Int(store.completionRate(for: currentHabit, days: 30).rounded())
+        let poster = HabitSharePosterView(
+            habit: currentHabit,
+            logsByDate: logsByDate,
+            streakText: streakStr,
+            rate30: rate30,
+            tileShape: store.settings.tileShape
+        )
+        let renderer = ImageRenderer(content: poster)
+        renderer.scale = 3.0
+        if let uiImage = renderer.uiImage, let data = uiImage.pngData() {
+            let safeName = currentHabit.name.replacingOccurrences(of: " ", with: "_")
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("BitHabit-\(safeName).png")
+            try? data.write(to: url, options: [.atomic])
+            shareFileItem = ShareFileItem(url: url)
+        }
+    }
+
     private var metricsGrid: some View {
-        let current = store.currentStreak(for: currentHabit)
+        let streakLabel = store.streakLabel(for: currentHabit)
         let best = store.longestStreak(for: currentHabit)
         let rate30 = store.completionRate(for: currentHabit, days: 30)
         let rateAll = store.completionRate(for: currentHabit, days: nil)
@@ -188,7 +325,7 @@ struct HabitDetailView: View {
         let unitLabel = currentHabit.unit.isEmpty ? "logs" : currentHabit.unit
 
         return LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-            MetricTile(title: "Current Streak", value: "\(current)d", icon: "flame.fill", tint: currentHabit.color, background: cardBackground)
+            MetricTile(title: "Current Streak", value: streakLabel, icon: "flame.fill", tint: currentHabit.color, background: cardBackground)
             MetricTile(title: "Longest Streak", value: "\(best)d", icon: "trophy.fill", tint: .orange, background: cardBackground)
             MetricTile(title: "30-Day Rate", value: "\(Int(rate30.rounded()))%", icon: "chart.line.uptrend.xyaxis", tint: .green, background: cardBackground)
             MetricTile(
@@ -414,6 +551,68 @@ struct MonthlyCalendarCard: View {
         if eval.isRest || eval.isSlip || eval.ratio >= 0.6 { return .white }
         return isFuture ? .secondary.opacity(0.45) : .primary
     }
+}
+
+private struct HabitSharePosterView: View {
+    let habit: Habit
+    let logsByDate: [String: HabitLog]
+    let streakText: String
+    let rate30: Int
+    let tileShape: TileShape
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(habit.color.opacity(0.22))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: habit.icon)
+                        .font(.title3)
+                        .foregroundStyle(habit.color)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(habit.name)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                    Text("BitHabit • 🔥 \(streakText) streak • \(rate30)% (30d)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                Spacer()
+            }
+
+            ContributionGridView(
+                habit: habit,
+                logsByDate: logsByDate,
+                weeks: 20,
+                cellSize: 12,
+                spacing: 4,
+                tileShape: tileShape
+            )
+            .environment(\.colorScheme, .dark)
+        }
+        .padding(20)
+        .background(
+            LinearGradient(
+                colors: [Color(red: 0.07, green: 0.09, blue: 0.15), Color(red: 0.04, green: 0.05, blue: 0.09)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .frame(width: 360)
+    }
+}
+
+private struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 struct DayLogEditorSheet: View {
