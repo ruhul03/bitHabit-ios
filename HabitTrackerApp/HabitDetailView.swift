@@ -724,7 +724,7 @@ struct DayLogEditorSheet: View {
                                 } label: {
                                     HStack {
                                         Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                                            .foregroundStyle(checked ? habit.color : .secondary)
+                                            .foregroundStyle(checked ? habit.color : Color.secondary)
                                         Text(step)
                                             .foregroundStyle(.primary)
                                             .strikethrough(checked)

@@ -89,7 +89,7 @@ struct FocusTimerView: View {
                                     targetMinutes = mins
                                 }
                                 .buttonStyle(.bordered)
-                                .tint(targetMinutes == mins ? habit.color : .secondary)
+                                .tint(targetMinutes == mins ? habit.color : Color.secondary)
                             }
                         }
                         .padding(.horizontal)

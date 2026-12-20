@@ -409,7 +409,7 @@ struct HomeView: View {
 
                 Text(selectedDateTitle)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(selectedDayOffset == 0 ? .primary : .orange)
+                    .foregroundStyle(selectedDayOffset == 0 ? Color.primary : Color.orange)
 
                 if selectedDayOffset < 0 {
                     Button {
