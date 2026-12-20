@@ -226,7 +226,7 @@ struct FocusTimerView: View {
         #if canImport(ActivityKit)
         guard let activity = currentActivity else { return }
         let state = BitHabitFocusAttributes.ContentState(endDate: Date(), isPaused: true, elapsedSeconds: elapsedSeconds)
-        Task { await activity.end(.init(state: state, dismissalPolicy: .immediate)) }
+        Task { await activity.end(.init(state: state, staleDate: nil), dismissalPolicy: .immediate) }
         currentActivity = nil
         #endif
     }
