@@ -51,11 +51,10 @@ targets:
     sources:
       - path: HabitTrackerWidget
       - path: Shared
-    info:
-      path: SupportingFiles/Widget-Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.personal.bithabit.widget
+        INFOPLIST_FILE: SupportingFiles/Widget-Info.plist
         SKIP_INSTALL: YES
 
   BitHabitTests:
